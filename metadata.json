@@ -1,0 +1,6 @@
+{
+  "name": "Preço de Virada 2027",
+  "description": "Simulador comercial para conversão de preços de venda de 2026 para 01/01/2027 (Regime Normal) com preservação do valor líquido após os tributos da operação.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

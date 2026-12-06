@@ -1,0 +1,307 @@
+PROMPT COMPLETO PARA O HOTMART LAUNCHPAD
+App: "Preço de Virada 2027" (nome provisório)
+Versão 1.0 do prompt | Preparado em 05/12/2026
+
+COMO USAR
+1. Abra um projeto novo no Launchpad e cole TODO o texto entre "INÍCIO DO PROMPT" e "FIM DO PROMPT".
+2. Se o editor reclamar do tamanho, envie por BLOCOS (há 4, marcados). Antes do primeiro bloco escreva: "Vou enviar uma única especificação dividida em 4 blocos. Só comece a construir depois do bloco 4." Não corte fórmulas, o quadro de créditos, os avisos nem os testes para caber.
+3. Quando o Launchpad disser que terminou, envie a "MENSAGEM DE CONFERÊNCIA" que está no fim deste arquivo.
+4. Antes de divulgar: preencher os dados do prestador, fazer revisão jurídica (advogado) e fiscal (contador) dos termos, dos avisos e das regras iniciais. Avisos reduzem risco, mas NÃO eliminam responsabilidade por erro de cálculo, publicidade enganosa ou tratamento inadequado de dados.
+
+======================================================================
+INÍCIO DO PROMPT
+======================================================================
+
+[BLOCO 1 de 4 — Objetivo, princípios, fluxo e importação]
+
+0. REGRA SUPREMA DESTA ESPECIFICAÇÃO
+Construa um aplicativo que FUNCIONA de verdade. Nunca simule importação, cálculo, salvamento, PDF, envio, isolamento entre empresas ou testes apenas visualmente. Se algum recurso não puder ser implementado nesta plataforma (por exemplo OCR, e-mail, WhatsApp), NÃO finja: implemente a alternativa possível, mostre o limite ao usuário e liste o item no "Relatório de Limitações" (seção 21). Honestidade sobre o que existe vale mais do que aparência de completo.
+
+1. OBJETIVO E ESCOPO
+Crie uma aplicação web SaaS responsiva (celular e desktop), em português do Brasil, chamada "Preço de Virada 2027" (nome provisório, configurável em um único lugar).
+
+Público: empresas vendedoras do REGIME NORMAL (Lucro Real e Lucro Presumido) que vendem mercadorias e precisam converter preços praticados em 2026 em preços recomendados para vendas a partir de 01/01/2027.
+
+Promessa do produto, em linguagem simples:
+"Envie uma nota fiscal de venda da sua empresa de 2026 e descubra o preço para manter o mesmo valor após os tributos da operação."
+
+O QUE O APP FAZ: parte de um documento de venda real de 2026, identifica os tributos informados, apura o "valor após os tributos desta operação" (valor líquido comercial) e calcula o preço recomendado para 01/01/2027 que preserva esse valor, com proposta comercial em PDF, tabela em Excel e histórico versionado.
+
+O QUE O APP NÃO FAZ (deixar isso claro na interface e nos termos): não é apuração fiscal, escrituração, cálculo de lucro, emissão de nota fiscal, ERP, parecer jurídico ou contábil, nem homologação de crédito tributário. Não atende Simples Nacional nesta versão; se o documento indicar CSOSN/Simples, informar o limite e o próximo passo, sem calcular. Serviços (ISS) e operações especiais não suportadas devem ser sinalizados como "Regra ainda não suportada" (seção 8.9).
+
+IMPORTANTE SOBRE O SIGNIFICADO DO LÍQUIDO: o critério é preservar o valor APÓS OS TRIBUTOS CONSIDERADOS NA OPERAÇÃO. Nunca chamar isso de lucro, margem ou fluxo de caixa. Custos, despesas e tributos fora do escopo não estão descontados.
+
+2. PRINCÍPIOS DE PRODUTO (valem para todas as telas)
+2.1 Documento primeiro, digitação mínima. O usuário não escolhe fórmula, não procura alíquota na internet e não redigita dado que já está no arquivo. Se o usuário precisar digitar muitas alíquotas, a experiência falhou.
+2.2 Nunca adivinhar em silêncio. Dado ausente NUNCA vira zero. Faça uma pergunta específica, use um valor sugerido claramente identificado como sugestão, ou abra uma pendência.
+2.3 Nada de questionário fiscal antes do primeiro envio. Cadastro da empresa e perfil são aproveitados do documento (CNPJ e UF do emitente, presença de IPI, etc.) e só confirmados depois, no contexto.
+2.4 Complexidade escondida, nunca eliminada. A tela principal usa linguagem comercial. Base, alíquota, diferimento, fonte e versão ficam em "Ver como calculamos".
+2.5 "Não sei" nunca trava a simulação: gera premissa identificada + alerta contextual + efeito no resultado.
+2.6 Cada dado importado ou calculado guarda ORIGEM (XML, PDF, planilha, OCR, calculado, valor sugerido, informado pelo usuário, premissa provisória) e a origem é visível em "Ver como calculamos".
+2.7 Documentos salvos são históricos: nunca mudam sozinhos quando uma regra muda (seção 15).
+2.8 Itens com pendência não desaparecem. Subtotal de lista parcialmente calculada NUNCA pode parecer total (ex.: "Subtotal de 8 de 12 itens").
+
+3. FLUXO PRINCIPAL (a "estrada principal" do app)
+Entrada: título "Quanto cobrar em 01/01/2027?" e subtítulo "Envie uma nota fiscal de venda da sua empresa e descubra o preço para manter o mesmo líquido após os tributos da operação."
+Botão dominante: "Enviar meu documento". Ajuda: "Use uma nota emitida pela sua empresa em 2026. Você também pode enviar uma proposta ou uma planilha."
+Secundários (visualmente discretos): "Simulação rápida" (produto, quantidade, preço atual sem IPI) e "Preencher manualmente".
+
+Passos: ENVIAR (anexa nota, proposta ou planilha) → CONFERIR (confirma preços, cliente e destino) → CONVERTER (botão "Calcular preços para janeiro") → USAR (baixa Excel ou gera proposta em PDF; a versão fica salva).
+
+Acesso: login simples (e-mail e senha ou link mágico). O envio do primeiro documento pode ocorrer logo após o login; o cadastro da empresa aproveita o documento. Controle de acesso desde a importação (documentos são privados por empresa).
+
+4. IMPORTAÇÃO DE DOCUMENTOS
+4.1 Formatos: XML de NF-e/NFC-e (preferencial, leitura estruturada), PDF com texto, PDF digitalizado/foto (OCR), Excel (.xlsx) e CSV. Para o usuário existe um único botão de envio; o app detecta o formato. Limite de tamanho e lista de formatos aceitos, com validação contra arquivo malicioso.
+4.2 Prioridade das fontes: XML > PDF com texto > planilha > OCR/imagem > manual. Preservar o arquivo original vinculado à simulação.
+4.3 Extrair quando disponível: cliente (razão social, CNPJ), emitente (CNPJ, UF), número/série/data, UF e município de destino, tipo/finalidade da operação, indicador de consumidor final e de contribuinte, código do item, NCM, CFOP, CST, descrição, quantidade, unidade, preço unitário, desconto, frete/seguro/outras despesas, preço sem IPI, ICMS (base, alíquota nominal e efetiva, valor, diferimento e % de diferimento), ICMS-ST, DIFAL, FCP, IPI, PIS, Cofins, e CBS/IBS se o documento já os trouxer. No XML, ler campos do DIFAL/FCP quando presentes (vBCUFDest, pICMSUFDest, pICMSInter, pICMSInterPart, vICMSUFDest, vICMSUFRemet, pFCPUFDest, vFCPUFDest).
+4.4 Conflitos e erros: se os totais do documento não fecham com a soma dos itens, ou há campos conflitantes, mostrar o conflito no item, sem escolher um valor em silêncio. Erros de arquivo, de leitura e de conexão devem ser explicados em linguagem simples sem perder o que já foi recebido.
+4.5 Documento de COMPRA (o próprio emitente é o comprador): a tributação do fornecedor NÃO vira tributação de venda da empresa. Pode-se aproveitar o cadastro dos itens, com distinção clara, e pedir uma nota de venda complementar ou um perfil fiscal já conferido e compatível.
+4.6 Proposta ou planilha sem tributação: não inventar impostos. Solicitar nota de venda complementar ou usar um perfil fiscal salvo, conferido e compatível, ou abrir pendência.
+4.7 Resumo pós-leitura (curto): "Encontramos 12 itens. 9 foram identificados com segurança. 3 precisam de conferência." Botão "Revisar somente o que precisa de atenção", que leva direto ao primeiro campo afetado. Para PDF/foto mostrar: "Alguns dados podem precisar de conferência. Destacamos os campos que não conseguimos identificar com segurança."
+4.8 Etiqueta de origem por campo: "Confirmado no XML", "Encontrado no PDF", "Encontrado na planilha", "Calculado pelo sistema", "Valor sugerido", "Informado por você", "Precisa conferir", "Não localizado". Campos OCR ou de valor sugerido ficam com destaque suave amarelo e selo "Conferir"; campos exatos do XML não são destacados.
+
+5. CONFIRMAÇÃO DOS PREÇOS E CATÁLOGOS
+5.1 Mostrar os produtos já preenchidos e perguntar: "Estes são os preços que você pratica hoje?" A nota pode conter desconto, frete ou condição diferente da tabela atual. Permitir corrigir o valor diretamente na lista (sem abrir planilha fiscal).
+5.2 Vários produtos: permitir combinar uma tabela atual de preços (Excel/CSV) com documentos fiscais compatíveis, relacionando por CÓDIGO e UNIDADE. Correspondência incerta é SUGERIDA para confirmação, nunca aplicada em silêncio a todo o catálogo.
+5.3 Atalhos: "Aplicar esta regra a todos os itens" (com prévia do que será alterado), autocompletar cliente e produto a partir de documentos já importados, edição em massa com desfazer.
+5.4 Confirmar cliente e destino (UF/município). Trocar cliente ou destino recalcula e mostra: "O destino da venda mudou. Vamos recalcular os tributos e os créditos estimados para esta operação." O PDF antigo não pode aparecer como a versão vigente.
+5.5 Dados do comprador que determinam crédito (regime, finalidade da compra) também precisam de confirmação; CNPJ e atividade cadastrada não resolvem sozinhos a finalidade efetiva da aquisição.
+
+6. PEDIR AJUDA UMA VEZ (PENDÊNCIAS E CONTADOR)
+6.1 Cada pendência é um campo específico com explicação: "Não encontramos [informação] neste documento. Complete o dado ou compartilhe esta pendência com seu contador."
+6.2 Botão "Compartilhar pendências com meu contador": gera um LINK PRIVADO com escopo restrito àquela operação (somente os campos pendentes e os dados já preenchidos necessários), com EXPIRAÇÃO e REVOGAÇÃO pelo usuário. O contador completa sem conta completa no sistema. Não compartilhar todo o histórico. Qualquer envio por e-mail/WhatsApp depende de ação do próprio usuário (copiar link/abrir o aplicativo de mensagens), nunca automático.
+6.3 O perfil fiscal conferido fica salvo e é reaproveitado em conversões compatíveis. Registrar quem completou cada pendência e quando.
+
+[FIM DO BLOCO 1 de 4]
+
+======================================================================
+
+[BLOCO 2 de 4 — Estados, motor de cálculo, regras, resultado, créditos e proposta]
+
+7. QUATRO ESTADOS DE RESULTADO (distintos em toda a interface, PDF e Excel)
+a) "Calculado com parâmetros confirmados": existe conferência registrada (pessoa + data) dos dados e premissas necessários.
+b) "Simulação com premissas": existe parâmetro provisório ou sugerido; o resultado é marcado como simulação e lista as premissas.
+c) "Pendente": falta dado essencial; mostrar qual campo falta e como completar.
+d) "Regra ainda não suportada": o motor não implementa aquela particularidade; mostrar o limite específico e o próximo passo.
+"Confirmado" NUNCA significa aprovado pelo Fisco. Só mostrar "conferido por [nome] em [data]" depois de uma ação real dessa pessoa. Parâmetros de partida entram no sistema como "Provisório — não conferido", jamais como confirmados.
+Selo derivado de CONFIANÇA no resumo: Alta (XML completo, destino identificado, sem conflitos, sem premissa crítica), Média (algum valor calculado/sugerido ou premissa editável), Baixa (OCR, documento incompleto, DIFAL não confirmado, conflito ou valor padrão relevante). Sempre explicar em uma frase o motivo e mostrar os alertas junto do resultado, não escondidos em tooltip.
+
+8. MOTOR DE CÁLCULO (módulo único e compartilhado: tela, PDF, Excel e API usam o MESMO código)
+8.1 Precisão: aritmética decimal (nunca ponto flutuante binário), mínimo de 8 casas internas. Alíquotas armazenadas como percentual humano (12,00) e convertidas para decimal só no cálculo. Arredondar somente na apresentação (meio para cima), salvo regra específica do documento fiscal. O dado exato importado é preservado (ex.: 12,0003% aparece como 12,00%, mas o valor exato é mantido). Não arredondar o líquido antes das etapas seguintes. Fechamento: a soma dos itens arredondados deve fechar com o total; qualquer diferença de centavos aparece como linha "Ajuste de arredondamento" na memória de cálculo, com diferença máxima de R$ 0,01 explicada por item.
+8.2 Validações: percentuais entre 0% e 100%; bloquear base negativa sem confirmação explícita; alertar alíquota ausente, duplicada ou incompatível; alertar UF origem = UF destino em operação marcada interestadual; alertar DIFAL informado sem destino; alertar total que não fecha com a soma dos itens. Nunca alterar um valor confirmado no XML sem registrar o valor original, o novo valor, quem alterou e pedir confirmação.
+8.3 ICMS efetivo por item (cada item mantém a sua alíquota). Ordem de escolha: (1) alíquota efetiva expressa no documento; (2) valor do ICMS ÷ base do ICMS × 100; (3) alíquota nominal × (1 − % de diferimento); (4) alíquota nominal; (5) valor sugerido editável com alerta. Exemplo: 17% × (1 − 29,41%) = 12,0003% (exibido 12,00%).
+8.4 CÁLCULO DE 2026 (por item, sobre o preço atual sem IPI)
+   ICMS = preço sem IPI × ICMS efetivo
+   Base PIS/Cofins = preço sem IPI − ICMS
+   PIS = Base × alíquota PIS ; Cofins = Base × alíquota Cofins
+   LÍQUIDO A PRESERVAR = Base − PIS − Cofins
+   IPI 2026 = preço sem IPI × alíquota IPI 2026
+   Total 2026 = preço sem IPI + IPI 2026 (+ DIFAL/FCP quando por conta do vendedor e repassados no total, ver 8.7)
+   PIS/Cofins ausentes no documento: nunca zero. Perguntar o regime da empresa (Lucro Presumido / Lucro Real) e usar como VALOR SUGERIDO (Presumido: PIS 0,65% e Cofins 3,00%; Real: PIS 1,65% e Cofins 7,60%), marcado "Valor sugerido para simulação. Confirme se ele corresponde à sua operação.", com alerta: "confira se o produto tem alíquota zero, regime monofásico, substituição tributária ou benefício". A origem fica identificada até haver confirmação registrada.
+8.5 CÁLCULO PARA 01/01/2027 (preservando o líquido)
+   CBS = Líquido × alíquota CBS ; IBS = Líquido × alíquota IBS
+   Se "CBS e IBS entram na base do ICMS" = SIM:  Base ICMS 2027 = (Líquido + CBS + IBS) ÷ (1 − ICMS efetivo)
+   Se = NÃO:  Base ICMS 2027 = Líquido ÷ (1 − ICMS efetivo)
+   ICMS 2027 = Base ICMS 2027 × ICMS efetivo
+   vProd 2027 = Líquido + ICMS 2027
+   IPI 2027 = vProd 2027 × alíquota IPI 2027 (ver 8.6)
+   Total 2027 = vProd 2027 + IPI 2027 + CBS + IBS (+ DIFAL/FCP quando por conta do vendedor)
+   Preço recomendado unitário exibido com as casas do documento de origem (mínimo 2, máximo 4).
+   Verificação interna obrigatória (teste de fechamento): aplicando as regras de 2027 ao preço recomendado, o líquido recomposto (vProd − ICMS − DIFAL/FCP por conta do vendedor) deve ser igual ao líquido de 2026 com diferença máxima de R$ 0,01 por item. Se não fechar, o item vai a "Pendente" com código de erro, nunca ao resultado.
+8.6 PREMISSAS DE JANEIRO (todas editáveis, com status Provisório/Sugerido/Confirmado, fonte e data):
+   - CBS 11,20% e IBS 0,10%: parâmetros de partida da referência matemática, identificados como PREMISSA. Não apresentar como alíquota universal definitivamente fixada. (Em 04/12/2026 a referência de 11,3% calculada pelo TCU ainda estava em análise no Senado.)
+   - IPI de 2026 e de 2027 ficam SEPARADOS por item. Escolha por item e em massa: "Manter o informado", "Aplicar zero", "Informar manualmente". Padrão: manter o informado, marcado como premissa provisória identificada. Não zerar nem congelar todos os itens só para facilitar a conta; listas preliminares da Receita são consultivas e não produzem por si só efeitos normativos. A tabela de regras (seção 9) pode ter IPI por NCM, vazia no início.
+   - Chave "CBS e IBS entram na base do ICMS em 2027?": cálculo por UF/jurisdição na tabela de regras. Padrão enquanto não houver regra conferida para a UF: SIM, marcado como premissa provisória conservadora, com alerta fixo: "Premissa não pacificada nacionalmente: varia conforme o entendimento de cada Estado e eventuais decisões. Consulte seu contador." Mostrar ao lado o efeito em reais da alternativa ("se não incluir: R$ X"). A orientação de um Estado não vale como certificação para todos.
+8.7 DIFAL/FCP (operações interestaduais para consumidor final ou conforme o documento)
+   - Reaproveitar destinatário, entrega, produto e valores da nota; solicitar apenas o que faltar.
+   - Diferenciar RESPONSÁVEL: vendedor ou destinatário. Se o destinatário recolhe, o DIFAL não compõe o total do vendedor (exibir informativo). Se o vendedor é responsável e repassa no preço, tratá-lo como linha separada, deduzida do líquido de 2026 e RECALCULADA sobre o novo preço de 2027 pelo método configurado na tabela de regras (base simples ou "por dentro", alíquota interna do destino, alíquota interestadual, FCP). Mostrar DIFAL e FCP separados; nunca embutir silenciosamente na alíquota geral de ICMS.
+   - Nunca subtrair o DIFAL duas vezes quando o documento já trouxer um total de ICMS que o inclua.
+   - Sem regra configurada para a UF de destino: estado "Pendente"/"Regra ainda não suportada" com opção explícita de simular usando os valores do documento como premissa identificada.
+   - Não prometer um preço único adequado a todos os estados: a proposta informa cliente e destino de referência; mudar a operação gera recálculo.
+8.8 Preço comercial alterado manualmente: junto ao preço editado mostrar o efeito real: "Com este preço, o valor após os tributos fica R$ [diferença] [acima/abaixo] do valor de referência.", inclusive quando houver redução do líquido.
+8.9 Fora do escopo desta versão, sinalizar item a item como "Regra ainda não suportada", com a particularidade que falta e o próximo passo, SEM estimar: serviços e ISS (retenções, bases), substituição tributária (ICMS-ST), monofasia, benefícios fiscais e reduções de base não parametrizados, exportação, Simples Nacional. É melhor apontar o que falta do que apresentar estimativa incompleta como conclusão fiscal.
+
+9. TABELA DE REGRAS VERSIONADA (nada de alíquota legal fixa dentro do código)
+9.1 Todos os parâmetros (CBS, IBS, IPI por NCM, regras de base do ICMS por UF, DIFAL por UF, regras de crédito) ficam em tabela versionada com: valor, ano/vigência, data de início, data de fim ou substituição, fonte oficial (link), alcance (UF, NCM, operação), status (Provisório / Conferido), conferente e data da conferência, versão da regra, histórico de alterações.
+9.2 Fluxo auditável de atualização (somente perfil "Responsável fiscal da plataforma"): conferir fonte oficial → registrar alcance e vigência → alterar em RASCUNHO → executar os testes automatizados → publicar nova versão. A versão anterior é mantida. Ao publicar, o sistema marca as propostas potencialmente afetadas (seção 15).
+9.3 Se uma regra estiver vencida, sem vigência confirmada ou com fonte sem conferência recente, rebaixar a confiança do resultado e exibir alerta.
+9.4 Em "Ver como calculamos" mostrar: versão das regras (AAAA-MM-DD), versão da fórmula, fontes e premissas, data-base (01/01/2027), data da simulação, data de vigência da regra e data da última conferência (três datas distintas).
+9.5 Fontes de referência iniciais (cadastrar na área de referências e conferir novamente antes de ativar regra de produção): LC 214/2025 (texto compilado; especialmente arts. 12, 47 e 48), LC 190/2022 e LC 87/1996 (DIFAL), Receita Federal (Reforma Tributária do Consumo), Senado Federal (CBS), Sefaz de cada UF (consultas tributárias), Nota Técnica da NF-e sobre ICMS para a UF de destino, CDC (arts. 25 e 51) e LGPD (Lei 13.709/2018) para a parte jurídica do produto.
+
+10. RESULTADO NA TELA
+10.1 Topo: preço atual (2026), preço para 01/01/2027, diferença em R$ e em %. Logo abaixo: "Quanto sobra após os tributos desta operação" com os dois cenários lado a lado. Ajuda junto ao indicador: "O valor após os tributos desta operação não corresponde ao lucro da empresa. Custos, despesas e tributos fora do escopo não estão descontados."
+10.2 Desktop: detalhamento com 2027 à ESQUERDA e 2026 à DIREITA. Celular: cartões por item. Modo padrão ("Vendedor"): Produto | Qtd | Preço atual | Líquido | Preço novo | Variação %. Gaveta "Ver como calculamos" (modo "Contador"): vProd, bases, alíquotas, diferimento, CBS, IBS, ICMS, DIFAL/FCP, IPI, PIS, Cofins, ajustes de centavos, fonte, versão. Quem não tem permissão fiscal não edita regras por acidente (só premissas da própria simulação).
+10.3 Rodapé compacto permanente do resultado (aviso AV-01) com link para a metodologia.
+
+11. QUADRO DE CRÉDITOS DO COMPRADOR (OBRIGATÓRIO EM TODA PROPOSTA)
+11.1 Aparece em toda proposta: PDF, pré-visualização comercial, pedido derivado e resumo eletrônico. NÃO existe opção de escondê-lo. Para comprador sem direito a crédito, o quadro permanece com a indicação pertinente. Para dados desconhecidos, mostrar "A confirmar" (nunca zero).
+11.2 Estrutura (duas colunas: "Cenário de 2026" e "Cenário para 01/01/2027"), linhas: Total da compra; Impostos da operação discriminados por tributo; Créditos estimados do comprador discriminados por tributo; Total dos créditos estimados; Custo estimado após créditos (os dois últimos só quando completos).
+11.3 Entradas para estimar crédito (confirmadas, não presumidas): regime do comprador (Lucro Real / Presumido / Simples / consumidor final / não sei) e finalidade da compra (revenda / insumo / uso e consumo / ativo / não sei). A regra de quais tributos geram crédito vive na tabela de regras; na dúvida, "A confirmar".
+11.4 Comparação justa: considerar os créditos que JÁ existiam em 2026 sob o mesmo perfil do comprador; não apresentar todos os créditos novos como vantagem incremental. Separar "valor a pagar" de "custo após créditos". O crédito não é desconto na fatura, não altera o total a pagar e não assegura caixa imediato. Não prometer data de liberação com base na proposta; informar as condições previstas e distinguir estimativa de apropriação efetiva (CBS/IBS têm condições legais de documentação e aproveitamento, inclusive as hipóteses dos arts. 47 e 48 da LC 214/2025).
+11.5 Mensagem comercial CONDICIONAL (escolha automática; só aparece com dados completos):
+   - Custo cai: "O valor inicial da compra é maior, mas o custo estimado após créditos é R$ [X] menor ([Y]%) em relação ao cenário de 2026."
+   - Equivalente: "O valor inicial da compra é maior, mas o custo estimado após créditos permanece equivalente ao cenário de 2026."
+   - Custo sobe: "Os créditos estimados reduzem o custo de R$ [X] para R$ [Y]. A diferença estimada em relação a 2026 é de R$ [Z] ([W]%)."
+   - Dados insuficientes: "Créditos do comprador a confirmar. O custo após créditos será apresentado após completar as informações necessárias." (Pendência de crédito NÃO bloqueia necessariamente o preço do vendedor, mas bloqueia qualquer conclusão comercial de economia.)
+   Teste da lógica com números sintéticos: 2026 compra R$ 100, créditos R$ 10, custo R$ 90. Exemplo A: 2027 compra R$ 110, créditos R$ 20, custo R$ 90 → "equivalente". Exemplo B: 2027 compra R$ 110, créditos R$ 15, custo R$ 95 → "custo sobe" R$ 5,00 (5,56%). Esses números não são alíquotas legais.
+11.6 Texto fixo imediatamente abaixo do quadro, legível (aviso AV-11).
+11.7 PRIVACIDADE DO VENDEDOR: o quadro e o PDF público NUNCA mostram líquido-alvo, margem, custos, descontos internos, anotações privadas ou alertas internos. Isso deve ser garantido NO SERVIDOR E NAS APIs (a resposta da API de proposta pública usa lista de campos permitidos), não só na aparência do PDF. Configuração "Exibir comparativo com 2026 no PDF" (padrão LIGADO); se desligada, o quadro continua obrigatório com o cenário de 01/01/2027 discriminado e a mensagem comercial comparativa é omitida.
+
+12. PROPOSTA, EXCEL, PEDIDO E HISTÓRICO
+12.1 Saídas reais (arquivos que abrem): (a) Tabela de preços em Excel; (b) Proposta comercial em PDF com logotipo e dados da empresa, cliente, número e versão, emissão e validade, itens (código, descrição, quantidade, preço unitário 2027, total do item), total, condições comerciais, quadro de créditos, premissas utilizadas e rodapé (AV-12); (c) Memória de cálculo interna (PDF/Excel) com fórmulas, premissas, alertas e origem de cada dado, só para uso logado; (d) Resumo executivo para envio eletrônico, mantendo quadro e ressalva. O PDF deve funcionar com 1 e com 50 itens e ter fonte legível no quadro e no rodapé.
+12.2 Condições comerciais pré-preenchidas e editáveis (configuráveis por empresa): validade 2 dias; prazo de entrega 60 dias; pagamento 40% de entrada, 30% em 30 dias e 30% em 60 dias. Observações comerciais livres. Itens podem ser marcados como confidenciais para não saírem no PDF.
+12.3 Antes de gerar o PDF, tela de RESUMO DAS PREMISSAS (uma só, compacta, sem modais repetitivos): lista de premissas provisórias/sugeridas e campos "Precisa conferir". Botões "Revisar premissas" e "Confirmar premissas e gerar proposta". Se houver premissa provisória, o texto é o aviso AV-09 e o botão vira "Gerar com premissas identificadas". Registrar quais premissas e qual versão de regra foram confirmadas. A confirmação NUNCA permite ignorar um cálculo inválido ("Pendente" não gera proposta; itens completos podem seguir com seleção explícita e identificação do que ficou de fora). O aceite não é certificação jurídica da premissa.
+12.4 Salvar, pesquisar, reabrir, duplicar, aprovar e gerar PEDIDO DE VENDA em 1 clique mantendo o vínculo histórico proposta ↔ pedido. Cada geração cria uma VERSÃO nova; o usuário reabre dados originais; para atualizar, "Criar nova versão". Mudar cliente, destino, preço ou tributação exige recálculo e nova versão.
+12.5 Proposta vencida pela validade é marcada "Vencida" e não pode ser reenviada sem nova versão.
+
+[FIM DO BLOCO 2 de 4]
+
+======================================================================
+
+[BLOCO 3 de 4 — Avisos, termos, rastreabilidade e privacidade]
+
+13. AVISOS: POSICIONADOS ONDE HÁ CONSEQUÊNCIA, SEM MODAL REPETITIVO
+Implemente como componentes reutilizáveis com os IDs abaixo (os textos ficam em um arquivo único de textos para a revisão jurídica poder alterá-los sem tocar no código; cada alteração de texto gera nova "versão dos textos legais", registrada nos aceites e nas propostas).
+
+AV-01 Rodapé permanente do resultado (compacto, sempre visível, link para metodologia):
+"Estimativa com base nos dados e nas premissas indicados. Confira a operação e os tributos antes de faturar."
+
+AV-02 Significado do líquido (ajuda junto ao indicador, aberto sob demanda):
+"O valor após os tributos desta operação não corresponde ao lucro da empresa. Custos, despesas e tributos fora do escopo não estão descontados."
+
+AV-03 Transição (primeira utilização e página de metodologia):
+"Em 2027, CBS e IBS começam a ser cobrados, mas ICMS e ISSQN ainda estão em transição. As premissas deste cálculo são editáveis e devem ser confirmadas para a operação."
+
+AV-04 Importação por PDF/foto (resumo da importação; leva ao item):
+"Alguns dados podem precisar de conferência. Destacamos os campos que não conseguimos identificar com segurança."
+
+AV-05 Dado ausente (no próprio campo; permite complementar ou compartilhar; nunca preenche com zero):
+"Não encontramos [informação] neste documento. Complete o dado ou compartilhe esta pendência com seu contador."
+
+AV-06 Valor sugerido (junto ao parâmetro; mantém a origem até haver confirmação registrada):
+"Valor sugerido para simulação. Confirme se ele corresponde à sua operação."
+
+AV-07 Base do ICMS com CBS/IBS (junto à chave):
+"Premissa não pacificada nacionalmente: varia conforme o entendimento de cada Estado e eventuais decisões. Consulte seu contador."
+
+AV-08 Premissa provisória de janeiro (resultado e resumo anterior à exportação; registra a ciência do usuário):
+"Este cálculo utiliza [premissa] ainda pendente de confirmação para 01/01/2027. A proposta será identificada como baseada nessa premissa."
+
+AV-09 Antes de gerar com premissa provisória (botões "Revisar premissas" e "Gerar com premissas identificadas"):
+"Esta proposta utiliza premissas tributárias identificadas como provisórias. Elas aparecerão no documento. Deseja gerar essa versão?"
+
+AV-10 Regra nova que afeta documento salvo (na proposta afetada; botões "Manter versão original", "Ver o que mudou", "Recalcular com a versão atual"):
+"Há uma nova versão de regra que pode afetar este cálculo. O documento salvo mantém a versão anterior. Revise as diferenças antes de gerar uma nova proposta."
+
+AV-11 Quadro de créditos (imediatamente abaixo do quadro, no PDF e na visualização comercial; tamanho legível):
+"Créditos estimados conforme as informações do comprador e a operação indicada. O aproveitamento depende dos requisitos legais e da documentação fiscal; não é automático e não altera o valor a pagar. Este quadro não é garantia de creditamento nem parecer fiscal."
+
+AV-12 Rodapé do PDF (com identificador da proposta; fonte legível):
+"Demonstrativo estimativo para a operação e as premissas identificadas. Não substitui a nota fiscal nem a apuração tributária. Esta proposta foi elaborada com base nas informações disponíveis na data da geração; mudanças legislativas, regulamentares, administrativas ou judiciais, alterações de cadastro, benefícios fiscais ou características da operação podem alterar o resultado. Créditos sujeitos aos requisitos legais. Data-base: 01/01/2027. Regras: [versão]. Recomenda-se validação pelo responsável fiscal/contábil antes do faturamento."
+
+AV-13 Erro de cálculo ou importação (no item e no painel de pendências):
+"Não foi possível concluir o cálculo deste item. Seus dados foram preservados. Confira a pendência ou envie o código [ID] ao suporte."
+Regra: só exibir "Seus dados foram preservados" se o salvamento realmente ocorreu. Se o salvamento falhou, dizer isso explicitamente e oferecer exportação local do que existe.
+
+AV-14 Troca de cliente/destino: "O destino da venda mudou. Vamos recalcular os tributos e os créditos estimados para esta operação."
+
+AV-15 Operação não suportada (item): "Esta versão ainda não calcula [particularidade]. Este item não foi incluído no cálculo. Próximo passo: [instrução]."
+
+AV-16 Aviso importante da primeira utilização (junto ao aceite):
+"Este aplicativo produz simulações comerciais com base nos documentos importados, nos dados informados e nas premissas identificadas. Ele não realiza apuração fiscal, escrituração contábil, cálculo oficial de tributos, emissão de nota fiscal, parecer jurídico ou orientação profissional."
+
+AV-17 Banner administrativo de mudança normativa (topo do app, dispensável, fica no histórico): "Atualizamos a regra [nome] em [data]. Propostas anteriores mantêm a versão usada na época. Veja quais podem ser afetadas." (Ver seção 15.4.)
+
+13.1 O sistema nunca usa as expressões da seção 20.2 em nenhum texto.
+13.2 Avisos não podem ser removidos por configuração de usuário. Apenas o administrador da plataforma altera textos, gerando nova versão.
+
+14. TERMOS, ACEITE E MINUTAS (esqueleto para REVISÃO JURÍDICA; não são texto final)
+14.1 Aceite curto no primeiro uso: checkbox inicialmente DESMARCADO: "Li os Termos de Uso e estou ciente do escopo e das premissas dos cálculos." Apoio: "O app estima preços e créditos para a operação indicada. As fontes, a data-base e as premissas podem ser consultadas em cada cálculo. Você pode corrigir os dados e solicitar suporte." Registrar usuário, empresa, data/hora, versão dos termos, versão dos textos legais e contexto (IP/dispositivo conforme a política de privacidade). Não pedir de novo a cada edição; pedir nova ciência em mudança material de termos. O aceite não contém renúncia genérica de direitos.
+14.2 Páginas reais e acessíveis: Termos de Uso, Política de Privacidade, Metodologia e Limitações, Central de suporte (formulário real que grava o chamado com código). Enquanto houver campo obrigatório vazio (seção 22), exibir no painel administrativo "Configuração obrigatória pendente" e NÃO publicar contatos ou prazos fictícios.
+14.3 Minutas (cada uma marcada internamente "MINUTA — revisão jurídica pendente", visível só ao administrador até ser marcada como aprovada):
+ A. Finalidade: "A plataforma oferece ferramenta de simulação de preços e geração de documentos comerciais com base nos dados, no perfil da operação e nas premissas identificadas. O cenário desta versão compara operações de 2026 com a data-base de 01/01/2027. Os demonstrativos não constituem nota fiscal, declaração fiscal, apuração oficial ou homologação de crédito tributário."
+ B. Informações e conferência: "O usuário deverá fornecer documentos e informações que esteja autorizado a utilizar e conferir os dados extraídos, principalmente os destacados como pendentes ou sugeridos. A plataforma identificará as premissas utilizadas e disponibilizará meios para correção e comunicação de inconsistências. Parâmetros específicos podem depender da informação ou conferência de profissional habilitado."
+ C. Alterações normativas e versões: "Resultados refletem os dados e a versão de regras registrados no documento. Alterações legais, regulamentares, administrativas ou judiciais podem modificar o tratamento de uma operação. Atualizações serão identificadas conforme o processo efetivamente mantido pelo prestador. Documentos anteriores preservarão suas versões; o recálculo produzirá nova versão, com indicação das alterações pertinentes."
+ D. Créditos do comprador: "O quadro comercial apresenta créditos estimados segundo as informações disponíveis sobre o comprador e a aquisição. O efetivo aproveitamento depende das condições legais, documentais e de apuração aplicáveis. O crédito estimado não altera o total a pagar ao fornecedor nem assegura disponibilidade imediata de caixa. Campos sem informação suficiente serão identificados como pendentes."
+ E. Inconsistências e responsabilidades: "Inconsistências podem ser comunicadas pelo canal de suporte indicado na plataforma. O prestador deverá analisar ocorrências, informar as medidas pertinentes e corrigir falhas sob sua responsabilidade, observadas a contratação e a legislação aplicável. A conferência das informações fornecidas pelo usuário não afasta os deveres legais do prestador, e estes termos não excluem direitos que não possam ser validamente afastados por contrato."
+ F. Documentos e dados pessoais: "Os documentos e os dados pessoais neles contidos serão tratados para as finalidades informadas na Política de Privacidade, com controles de acesso e compartilhamento compatíveis com o serviço. A política identificará o prestador, os contatos, os fornecedores envolvidos quando aplicável, os critérios de retenção e os meios para exercício de direitos. O tratamento não será ampliado para treinamento de modelos ou publicidade por padrão."
+14.4 A Política de Privacidade deve corresponder às integrações reais (finalidade, necessidade, transparência e segurança, conforme a LGPD). O aceite dos termos não resolve sozinho a base legal de todo tratamento. Definir papéis, bases legais, retenção, direitos, fornecedores e resposta a incidentes. Não declarar prazo de exclusão que o banco não cumpre.
+
+15. RASTREABILIDADE E PROTEÇÃO CONTRA FALHAS E MUDANÇAS DE REGRA (o que realmente documenta o uso)
+Objetivo: poder reconstruir QUALQUER cálculo e provar qual informação, regra, fórmula, texto legal e confirmação existiam quando a proposta foi gerada.
+15.1 SNAPSHOT IMUTÁVEL em cada geração de proposta/Excel: dados de entrada, origem de cada campo, premissas confirmadas (quem confirmou e quando), versão das regras, versão da fórmula, versão dos textos legais, resultado completo, hash dos dados e identificador/protocolo da proposta. Esse snapshot nunca é alterado; correção gera nova versão com vínculo à anterior.
+15.2 TRILHA DE AUDITORIA: toda edição guarda valor original, valor novo, usuário, data/hora e motivo (opcional). Logs sem expor dados fiscais além do necessário.
+15.3 Reabrir um documento salvo mostra os dados e premissas ORIGINAIS. Nenhuma atualização de regra altera PDFs ou propostas já emitidos; atualizar exige "Criar nova versão". Mostrar comparação "antes/depois" na nova versão.
+15.4 MUDANÇA DE REGRA: ao publicar nova versão de regra (ou ao o administrador registrar uma mudança legal), o sistema (a) identifica propostas e versões potencialmente afetadas pelo alcance da regra (UF, NCM, operação, período); (b) mostra AV-10 nas propostas afetadas e AV-17 no topo do app, com lista "Propostas que podem ser afetadas"; (c) oferece "Ver o que mudou" e "Recalcular com a versão atual" (gera versão nova e preserva a original). Notificação por e-mail só se existir serviço de e-mail realmente configurado; caso contrário, avisar dentro do app e listar essa limitação. Nunca prometer "atualização automática da legislação": o texto correto é "regras atualizadas conforme o processo de conferência mantido pelo prestador".
+15.5 SUSPENSÃO DE REGRA ("freio de emergência"): o administrador pode marcar uma regra como "Suspensa — em revisão"; itens que dependem dela passam para "Pendente" e a geração de novas propostas com ela é bloqueada, com mensagem clara ao usuário.
+15.6 PROCEDIMENTO PÓS-ERRO: tela administrativa onde, ao receber relato de erro, o administrador registra protocolo e versão afetada, classifica a causa (documento / parametrização / implementação), corrige e testa, localiza todas as propostas potencialmente atingidas, preserva a versão anterior, oferece recálculo e substituição documental identificada (nova versão que referencia a anterior) e registra a orientação dada ao cliente. A suíte de testes de regressão roda ao publicar qualquer regra ou alteração de fórmula.
+15.7 Testes automatizados obrigatórios (seção 19) executáveis a partir do painel administrativo, com histórico de execuções.
+
+16. SEGURANÇA E PRIVACIDADE
+16.1 Isolamento TOTAL entre empresas: uma empresa nunca acessa documentos, clientes, propostas ou links de outra (vale para API, arquivos e PDFs). Testar.
+16.2 Segredos e credenciais apenas no servidor; nada sensível no frontend, em arquivos públicos ou em mensagens.
+16.3 Criptografia em trânsito e em repouso quando a plataforma suportar (declarar no relatório se não suportar). Proteção contra upload malicioso, limite de tamanho e formatos.
+16.4 Exclusão real de arquivo, proposta e conta pelo usuário (declarar o que fica retido por obrigação legal ou por auditoria). Política de retenção configurável; o app só informa prazos que realmente cumpre.
+16.5 Dados de documentos não são usados para treinar modelos nem para publicidade por padrão. Listar fornecedores/serviços externos usados (OCR, armazenamento etc.) na Política de Privacidade.
+16.6 Dados do vendedor (líquido, custos, anotações) separados dos dados exibidos ao comprador (seção 11.7).
+16.7 Links privados (contador, visualização comercial) com escopo, expiração e revogação; tokens não adivinháveis; sem dados sensíveis na URL.
+
+[FIM DO BLOCO 3 de 4]
+
+======================================================================
+
+[BLOCO 4 de 4 — Perfis, dados, testes, entregáveis e linguagem]
+
+17. PERFIS E PERMISSÕES
+- Dono/Administrador da empresa: tudo da própria empresa (usuários, configurações, exclusão de dados, aprovação).
+- Colaborador/Vendedor: importa, edita preços e premissas da simulação, gera propostas; vê somente o escopo autorizado; não altera regras nem textos legais.
+- Contador convidado (link): só os campos pendentes e os dados necessários da operação, por tempo limitado.
+- Responsável fiscal da plataforma (administrador do prestador): tabela de regras, versões, textos legais, painel de testes, procedimento pós-erro. Separação clara do acesso das empresas clientes.
+
+18. DADOS (estrutura mínima; banco real com persistência)
+Empresas, usuários e permissões; documentos importados (arquivo original e origem de cada campo); simulações; versões de simulação; itens; premissas; propostas e versões; pedidos vinculados; snapshots imutáveis; trilha de auditoria; tabela de regras versionada (com status, fonte, vigência, conferente); versões de fórmula e de textos legais; aceites de termos; pendências e links de contador; chamados de suporte; resultados de testes. Salvamento automático do progresso; o trabalho continua após sair e entrar.
+
+19. TESTES DE ACEITAÇÃO (automatizados; reportar esperado × obtido)
+T01 Regressão matemática (ICMS 12% nos dois cenários, preço sem IPI R$ 100,00, PIS 0,65%, Cofins 3,00%, IPI 9,75% nos dois cenários, CBS 11,20%, IBS 0,10%, CBS/IBS na base do ICMS = SIM, DIFAL desligado): Total 2026 = R$ 109,75; líquido (não arredondado) = 84,788 (exibido R$ 84,79); vProd 2027 = R$ 97,66; Total 2027 = R$ 116,76. Este é um teste de regressão, NÃO uma regra fiscal de aplicação geral.
+T02 Mesmas premissas com IPI de 2027 zerado (IPI de 2026 mantido): Total 2027 = R$ 107,24.
+T03 Diferimento: ICMS nominal 17% com diferimento de 29,41% → efetivo 12,0003% (exibido 12,00%; valor exato preservado).
+T04 Fechamento: líquido recomposto a partir do preço de 2027 = líquido de 2026 (±R$ 0,01) para ao menos 20 combinações variadas de alíquotas e para itens com quantidade > 1.
+T05 DIFAL sem dupla dedução: com documento cujo total de ICMS já inclui DIFAL, o líquido de 2026 não muda ao ligar/desligar a exibição separada; DIFAL e FCP aparecem em linhas próprias; responsável destinatário não entra no total do vendedor. (Criar uma fixture sintética claramente rotulada "NÃO É REGRA FISCAL"; jamais ativá-la como regra nacional.)
+T06 Dado ausente nunca vira zero: PIS/Cofins ausentes → pergunta/valor sugerido identificado, nunca 0.
+T07 Item pendente permanece na lista e o subtotal é rotulado "X de Y itens".
+T08 Regra nova publicada NÃO altera proposta/PDF já emitido; AV-10 aparece; recalcular cria versão nova e preserva a original.
+T09 Isolamento: usuário da empresa A nunca acessa dados da empresa B (inclusive por URL direta e por API).
+T10 PDF baixado abre; funciona com 1 e 50 itens; quadro de créditos legível; AV-11 e AV-12 presentes; nenhum líquido, margem, custo ou anotação privada em lugar nenhum do PDF nem na resposta da API pública.
+T11 Quadro de créditos: comprador desconhecido → "A confirmar" (não zero) e mensagem de dados insuficientes; exemplos sintéticos A e B da seção 11.5 geram as mensagens corretas.
+T12 Arredondamento: soma dos itens fecha com o total (±R$ 0,01 explicado).
+T13 Conflito entre campos do XML é sinalizado, não resolvido em silêncio.
+T14 Persistência: salvar, sair, entrar e reabrir; duplicar; aprovar; gerar pedido com vínculo.
+T15 Link do contador: escopo restrito, expira, pode ser revogado e para de funcionar após a revogação.
+T16 Aceite registra usuário, horário, versão dos termos e dos textos legais; não reaparece a cada edição.
+T17 AV-13 só diz "dados preservados" quando o salvamento ocorreu de fato.
+T18 Importação real de: XML, PDF com texto, PDF digitalizado/foto (com sinalização de conferência), Excel e CSV; erro de arquivo explicado sem perder o já recebido.
+T19 Suspensão de regra: item dependente vira "Pendente" e a geração é bloqueada com mensagem.
+T20 Nenhum texto do app contém as expressões proibidas da seção 20.2 (verificação automática por busca de texto).
+
+20. LINGUAGEM
+20.1 Usar: "Preço recomendado" (não "preço correto"), "Premissa" (não "alíquota definitiva"), "Eventual crédito"/"créditos estimados" (não "crédito garantido"), "Precisa conferir" (não "erro" quando a origem não está confirmada), "Valor após os tributos desta operação"/"valor líquido comercial" (não "lucro"), "Simulação" (não "apuração").
+20.2 NUNCA usar: "Não nos responsabilizamos por qualquer erro"; "Você assume integralmente todos os riscos"; "Cálculo 100% garantido"; "Crédito garantido" ou "liberado automaticamente"; "Aprovado pelo Fisco" (sem aprovação real e específica); "Leis atualizadas automaticamente" (sem processo implementado); "Blindagem jurídica"; "cálculo oficial"; "sem risco"; "a lei determina este preço"; "serve para qualquer empresa ou operação".
+
+21. ENTREGÁVEIS, ORDEM DE CONSTRUÇÃO E RELATÓRIO FINAL
+21.1 Ordem de construção (escopo completo; a ordem serve para validar o motor antes do acabamento): (1) motor de cálculo + tabela de regras + testes T01–T05; (2) importação e pendências; (3) resultado, estados e quadro de créditos; (4) propostas, PDF, Excel, pedidos e histórico; (5) avisos, aceite, trilha, snapshots e fluxo de mudança de regra; (6) perfis, isolamento e segurança; (7) acabamento visual e responsivo.
+21.2 Ao concluir, entregue: aplicação funcional; banco de dados; telas responsivas; importação real; motor testado; proposta em PDF; Excel; memória de cálculo; painel de regras e de testes; documentação de uso e das limitações; ambiente de demonstração com o exemplo T01.
+21.3 RELATÓRIO FINAL OBRIGATÓRIO (não marque como concluído um requisito que só exista visualmente): (a) resultado de cada teste T01–T20 com "esperado, obtido e erro, se houver"; (b) comprovação de importação real, salvamento após sair e entrar, isolamento entre empresas e abertura do PDF baixado; (c) lista exata de serviços externos não configurados (OCR, e-mail, armazenamento etc.); (d) lista exata de operações fiscais não suportadas; (e) lista dos campos obrigatórios da seção 22 ainda em branco.
+21.4 Declarar na interface e na página de limitações APENAS os tipos de operação efetivamente implementados e testados.
+
+22. CAMPOS A PREENCHER PELO DONO DO PRODUTO ANTES DE PUBLICAR (o app deve ter uma tela de configuração e um alerta enquanto estiverem vazios; não inventar valores)
+Razão social do prestador; CNPJ; endereço; e-mail e canal de suporte reais; encarregado/contato de privacidade (LGPD); política real de retenção e exclusão; lista de fornecedores de infraestrutura; revisão jurídica dos Termos, da Política de Privacidade e dos avisos; revisão fiscal da tabela de regras inicial e da conferência das fontes oficiais; data da conferência de cada regra de produção.
+
+======================================================================
+FIM DO PROMPT
+======================================================================
+
+MENSAGEM DE CONFERÊNCIA (enviar ao Launchpad quando ele disser que terminou)
+"Verifique a implementação contra todas as seções do prompt. Execute os testes T01 a T20 e informe, para cada um, resultado esperado, resultado obtido e erro encontrado, se houver. Comprove importação real (XML, PDF, planilha e imagem), salvamento após sair e entrar, isolamento entre empresas e abertura do PDF baixado. Verifique o quadro obrigatório de créditos, a privacidade do líquido do vendedor (no PDF e na API) e as mensagens comerciais condicionais. Liste precisamente os serviços externos ainda não configurados e as operações fiscais ainda não suportadas. Não classifique como concluído um requisito que existe apenas visualmente."
+
+MENSAGEM PARA CORRIGIR UM RESULTADO INCORRETO
+"Este teste falhou: [identificador]. Entrada: [dados]. Resultado esperado: [valor/comportamento]. Resultado obtido: [valor/comportamento]. Corrija a causa no motor compartilhado ou no fluxo correspondente. Não altere somente a exibição para parecer correto. Execute novamente o teste afetado e os testes relacionados, preservando as versões e os dados existentes."
