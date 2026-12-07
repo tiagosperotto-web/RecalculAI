@@ -133,6 +133,12 @@ export function initDatabase() {
       buyer_name TEXT NOT NULL,
       total_2027 REAL NOT NULL,
       status TEXT NOT NULL,
+      buyer_order_ref TEXT DEFAULT '',
+      delivery_days INTEGER DEFAULT 60,
+      payment_terms TEXT DEFAULT '',
+      notes TEXT DEFAULT '',
+      public_token TEXT,
+      snapshot_json TEXT,
       created_by TEXT NOT NULL,
       created_at TEXT NOT NULL,
       FOREIGN KEY(company_id) REFERENCES companies(id) ON DELETE CASCADE,
@@ -233,6 +239,23 @@ export function initDatabase() {
       affected_count INTEGER NOT NULL
     );
   `);
+
+  // Safe migration for pre-existing sales_orders tables
+  const orderCols = db.prepare('PRAGMA table_info(sales_orders)').all() as Array<{ name: string }>;
+  const existingOrderColNames = new Set(orderCols.map((c) => c.name));
+  const orderMigrations: Array<[string, string]> = [
+    ['buyer_order_ref', "TEXT DEFAULT ''"],
+    ['delivery_days', 'INTEGER DEFAULT 60'],
+    ['payment_terms', "TEXT DEFAULT ''"],
+    ['notes', "TEXT DEFAULT ''"],
+    ['public_token', 'TEXT'],
+    ['snapshot_json', 'TEXT'],
+  ];
+  for (const [col, def] of orderMigrations) {
+    if (!existingOrderColNames.has(col)) {
+      db.exec(`ALTER TABLE sales_orders ADD COLUMN ${col} ${def};`);
+    }
+  }
 
   seedInitialData();
 

@@ -18,7 +18,11 @@ import { FiscalAdminPortal } from './client/components/FiscalAdminPortal';
 import { LegalAndSupportView } from './client/components/LegalAndSupportView';
 import { NoticeBanner } from './client/components/NoticeBanner';
 import { ProposalsView } from './client/components/ProposalsView';
-import { PublicAccountantView, PublicProposalView } from './client/components/PublicViews';
+import {
+  PublicAccountantView,
+  PublicProposalView,
+  PublicSalesOrderView,
+} from './client/components/PublicViews';
 import { GeneratedProposalInfo, SimulationWorkspace } from './client/components/SimulationWorkspace';
 
 type PageId =
@@ -38,6 +42,10 @@ export default function App() {
   if (pathname.startsWith('/proposta/')) {
     const tok = pathname.replace('/proposta/', '').split('/')[0];
     return <PublicProposalView token={tok} />;
+  }
+  if (pathname.startsWith('/pv/')) {
+    const tok = pathname.replace('/pv/', '').split('/')[0];
+    return <PublicSalesOrderView token={tok} />;
   }
   if (pathname.startsWith('/contador/')) {
     const tok = pathname.replace('/contador/', '').split('/')[0];
@@ -82,6 +90,7 @@ function AuthenticatedApp() {
   const [uploading, setUploading] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadNeedsReload, setUploadNeedsReload] = useState(false);
   const [uploadWarnings, setUploadWarnings] = useState<string[]>([]);
 
   const [dismissedBanners, setDismissedBanners] = useState<string[]>([]);
@@ -198,21 +207,148 @@ function AuthenticatedApp() {
     }
   };
 
-  const handleFileUpload = async (file: File) => {
-    setUploading(true);
-    setUploadError(null);
-    setUploadWarnings([]);
-    const previousIds = new Set(simulations.map((s) => s.id));
-    const fd = new FormData();
-    fd.append('file', file);
+  const compressImageIfNeeded = async (file: File): Promise<File> => {
+    if (!file.type.startsWith('image/') || file.size <= 600_000) {
+      return file;
+    }
+    try {
+      const bitmap = await createImageBitmap(file);
+      const maxEdge = 2200;
+      const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height));
+      const w = Math.max(1, Math.round(bitmap.width * scale));
+      const h = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return file;
+      ctx.drawImage(bitmap, 0, 0, w, h);
+      const blob: Blob | null = await new Promise((resolve) =>
+        canvas.toBlob(resolve, 'image/jpeg', 0.86)
+      );
+      if (!blob || blob.size >= file.size) return file;
+      const baseName = file.name.replace(/\.[^.]+$/, '');
+      return new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' });
+    } catch {
+      return file;
+    }
+  };
+
+  const bytesToBase64 = (bytes: Uint8Array): string => {
+    let binary = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    return btoa(binary);
+  };
+
+  const uploadWithRecovery = async (rawFile: File, _useJsonFallback = false) => {
+    const file = await compressImageIfNeeded(rawFile);
+    const buffer = new Uint8Array(await file.arrayBuffer());
+    const mimeType = file.type || 'application/octet-stream';
+    const chunkByteSize = 350 * 1024;
+
+    if (buffer.length <= chunkByteSize) {
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 45000);
+      try {
+        return await apiFetch('/api/documents/upload', {
+          method: 'POST',
+          body: JSON.stringify({
+            filename: file.name,
+            mimeType,
+            contentBase64: bytesToBase64(buffer),
+          }),
+          signal: controller.signal,
+        });
+      } finally {
+        window.clearTimeout(timeoutId);
+      }
+    }
+
+    const uploadId = `up-${crypto.randomUUID().slice(0, 12)}`;
+    const totalChunks = Math.ceil(buffer.length / chunkByteSize);
+    for (let i = 0; i < totalChunks; i++) {
+      const slice = buffer.subarray(i * chunkByteSize, (i + 1) * chunkByteSize);
+      await apiFetch('/api/documents/upload-chunk', {
+        method: 'POST',
+        body: JSON.stringify({
+          uploadId,
+          index: i,
+          totalChunks,
+          dataBase64: bytesToBase64(slice),
+        }),
+      });
+    }
+
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), 45000);
     try {
-      const resp = await apiFetch('/api/documents/upload', {
+      return await apiFetch('/api/documents/upload-commit', {
         method: 'POST',
-        body: fd,
+        body: JSON.stringify({
+          uploadId,
+          filename: file.name,
+          mimeType,
+        }),
         signal: controller.signal,
       });
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
+  };
+
+  const handleFileUpload = async (file: File) => {
+    setUploading(true);
+    setUploadError(null);
+    setUploadNeedsReload(false);
+    setUploadWarnings([]);
+    const previousIds = new Set(simulations.map((s) => s.id));
+    try {
+      let resp: any;
+      try {
+        resp = await uploadWithRecovery(file, false);
+      } catch (firstErr: any) {
+        const isTransient =
+          firstErr?.isTimeout ||
+          (firstErr?.isHtmlResponse && !firstErr?.isProxySessionExpired) ||
+          firstErr?.status === 502 ||
+          firstErr?.status === 503 ||
+          firstErr?.status === 504;
+
+        if (!isTransient) {
+          throw firstErr;
+        }
+
+        // First check if the server actually completed saving the upload before the gateway hiccup
+        try {
+          const simResp = await apiFetch('/api/simulations');
+          const updatedList = simResp.simulations || [];
+          setSimulations(updatedList);
+          const newlyCreated = updatedList.find((s: any) => !previousIds.has(s.id));
+          if (newlyCreated) {
+            const simDetail = await apiFetch(`/api/simulations/${newlyCreated.id}`);
+            const autoProposal = await tryAutoCreateProposal(newlyCreated.id, simDetail.result);
+            setActiveSimInput(simDetail.input);
+            setActiveSimId(newlyCreated.id);
+            setActiveProposal(autoProposal);
+            setImportBanner(null);
+            setPage('simulacao');
+            void refreshLists().catch(() => {});
+            return;
+          }
+        } catch {
+          // ignore list lookup failure
+        }
+
+        // Retry once via JSON base64 in case the reverse proxy rejected multipart/form-data
+        if (!firstErr?.isTimeout) {
+          resp = await uploadWithRecovery(file, true);
+        } else {
+          throw firstErr;
+        }
+      }
 
       const autoProposal = await tryAutoCreateProposal(resp.simulationId, resp.result);
 
@@ -228,24 +364,10 @@ function AuthenticatedApp() {
       setPage('simulacao');
       void refreshLists().catch(() => {});
     } catch (err: any) {
-      if (err?.isTimeout || err?.status === 502 || err?.status === 503 || err?.status === 504) {
-        try {
-          const simResp = await apiFetch('/api/simulations');
-          const updatedList = simResp.simulations || [];
-          setSimulations(updatedList);
-          const newlyCreated = updatedList.find((s: any) => !previousIds.has(s.id));
-          if (newlyCreated) {
-            await handleOpenSimulation(newlyCreated.id);
-            return;
-          }
-        } catch {
-          // ignore recovery fetch error
-        }
-      }
+      setUploadNeedsReload(Boolean(err?.isProxySessionExpired));
       setUploadError(err.message || 'Não foi possível ler o arquivo enviado.');
       setUploadWarnings(err.details?.warnings || []);
     } finally {
-      window.clearTimeout(timeoutId);
       setUploading(false);
     }
   };
@@ -270,35 +392,34 @@ function AuthenticatedApp() {
   };
 
   const handleReplaceFile = async (file: File, replaceSimId?: string) => {
-    const fd = new FormData();
-    fd.append('file', file);
-    const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 45000);
+    let resp: any;
     try {
-      const resp = await apiFetch('/api/documents/upload', {
-        method: 'POST',
-        body: fd,
-        signal: controller.signal,
-      });
-      if (replaceSimId && replaceSimId !== resp.simulationId) {
-        void apiFetch(`/api/simulations/${replaceSimId}`, { method: 'DELETE' }).catch(() => {});
-      }
-      const autoProposal = await tryAutoCreateProposal(resp.simulationId, resp.result);
-
-      setActiveSimInput(resp.input);
-      setActiveSimId(resp.simulationId);
-      setActiveProposal(autoProposal);
-      setImportBanner({
-        sourceType: resp.sourceType,
-        summaryMessage: resp.summaryMessage,
-        warnings: resp.warnings || [],
-        ocrUsed: resp.ocrUsed,
-      });
-      setPage('simulacao');
-      void refreshLists().catch(() => {});
-    } finally {
-      window.clearTimeout(timeoutId);
+      resp = await uploadWithRecovery(file, false);
+    } catch (firstErr: any) {
+      const canRetry =
+        (firstErr?.isHtmlResponse && !firstErr?.isProxySessionExpired) ||
+        firstErr?.status === 502 ||
+        firstErr?.status === 503 ||
+        firstErr?.status === 504;
+      if (!canRetry) throw firstErr;
+      resp = await uploadWithRecovery(file, true);
     }
+    if (replaceSimId && replaceSimId !== resp.simulationId) {
+      void apiFetch(`/api/simulations/${replaceSimId}`, { method: 'DELETE' }).catch(() => {});
+    }
+    const autoProposal = await tryAutoCreateProposal(resp.simulationId, resp.result);
+
+    setActiveSimInput(resp.input);
+    setActiveSimId(resp.simulationId);
+    setActiveProposal(autoProposal);
+    setImportBanner({
+      sourceType: resp.sourceType,
+      summaryMessage: resp.summaryMessage,
+      warnings: resp.warnings || [],
+      ocrUsed: resp.ocrUsed,
+    });
+    setPage('simulacao');
+    void refreshLists().catch(() => {});
   };
 
   const handleOpenSimulation = async (id: string) => {
@@ -314,6 +435,9 @@ function AuthenticatedApp() {
             version: linked.version,
             publicToken: linked.publicToken,
             publicPayload: null,
+            linkedOrderId: linked.linkedOrderId || null,
+            linkedOrderCode: linked.linkedOrderCode || null,
+            linkedOrderPublicToken: linked.linkedOrderPublicToken || null,
           }
         : null
     );
@@ -859,6 +983,15 @@ function AuthenticatedApp() {
                       {w}
                     </div>
                   ))}
+                  {uploadNeedsReload && (
+                    <button
+                      type="button"
+                      onClick={() => window.location.reload()}
+                      className="mt-2.5 rounded-md bg-red-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-900"
+                    >
+                      Recarregar página
+                    </button>
+                  )}
                 </div>
               )}
             </div>

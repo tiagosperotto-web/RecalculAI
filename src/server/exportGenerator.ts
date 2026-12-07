@@ -150,9 +150,135 @@ export function toPublicProposalPayload(snapshot: ProposalSnapshot) {
   };
 }
 
-export async function generateProposalPdfBuffer(snapshot: ProposalSnapshot): Promise<Buffer> {
-  const pub = toPublicProposalPayload(snapshot);
+export interface SalesOrderSnapshot {
+  orderId: string;
+  code: string;
+  status: string;
+  issuedAt: string;
+  proposalId: string;
+  proposalCode: string;
+  proposalVersion: number;
+  buyerOrderRef: string;
+  seller: {
+    name: string;
+    cnpj: string;
+    uf: string;
+  };
+  buyer: {
+    name: string;
+    cnpj: string;
+    uf: string;
+    municipio: string;
+  };
+  commercialConditions: {
+    deliveryDays: number;
+    paymentTerms: string;
+    notes: string;
+  };
+  show2026ComparisonInPdf: boolean;
+  ruleVersion: string;
+  formulaVersion: string;
+  legalTextsVersion: string;
+  baseDate: string;
+  items: ReturnType<typeof toPublicProposalPayload>['items'];
+  totalProducts2027: number;
+  total2027: number;
+  taxesSummary: ReturnType<typeof toPublicProposalPayload>['taxesSummary'];
+  premisesSummary: ReturnType<typeof toPublicProposalPayload>['premisesSummary'];
+  notices: {
+    pdfFooter: string;
+  };
+}
 
+export function buildSalesOrderSnapshot(params: {
+  orderId: string;
+  code: string;
+  status: string;
+  issuedAt: string;
+  buyerOrderRef?: string;
+  deliveryDays?: number;
+  paymentTerms?: string;
+  notes?: string;
+  proposalSnapshot: ProposalSnapshot;
+}): SalesOrderSnapshot {
+  const pub = toPublicProposalPayload(params.proposalSnapshot);
+  return {
+    orderId: params.orderId,
+    code: params.code,
+    status: params.status,
+    issuedAt: params.issuedAt,
+    proposalId: params.proposalSnapshot.proposalId,
+    proposalCode: params.proposalSnapshot.code,
+    proposalVersion: params.proposalSnapshot.version,
+    buyerOrderRef: params.buyerOrderRef || '',
+    seller: pub.seller,
+    buyer: pub.buyer,
+    commercialConditions: {
+      deliveryDays:
+        Number(params.deliveryDays) > 0
+          ? Number(params.deliveryDays)
+          : pub.commercialConditions.deliveryDays,
+      paymentTerms: params.paymentTerms || pub.commercialConditions.paymentTerms,
+      notes: params.notes ?? pub.commercialConditions.commercialNotes ?? '',
+    },
+    show2026ComparisonInPdf: pub.show2026Comparison,
+    ruleVersion: pub.ruleVersion,
+    formulaVersion: params.proposalSnapshot.formulaVersion,
+    legalTextsVersion: params.proposalSnapshot.legalTextsVersion,
+    baseDate: pub.baseDate,
+    items: pub.items,
+    totalProducts2027: pub.totalProducts2027,
+    total2027: pub.total2027,
+    taxesSummary: pub.taxesSummary,
+    premisesSummary: pub.premisesSummary,
+    notices: pub.notices,
+  };
+}
+
+export function toPublicSalesOrderPayload(snapshot: SalesOrderSnapshot) {
+  return {
+    orderId: snapshot.orderId,
+    code: snapshot.code,
+    status: snapshot.status,
+    issuedAt: snapshot.issuedAt,
+    proposalId: snapshot.proposalId,
+    proposalCode: snapshot.proposalCode,
+    proposalVersion: snapshot.proposalVersion,
+    buyerOrderRef: snapshot.buyerOrderRef,
+    seller: snapshot.seller,
+    buyer: snapshot.buyer,
+    commercialConditions: snapshot.commercialConditions,
+    show2026Comparison: snapshot.show2026ComparisonInPdf,
+    ruleVersion: snapshot.ruleVersion,
+    baseDate: snapshot.baseDate,
+    items: snapshot.items,
+    totalProducts2027: snapshot.totalProducts2027,
+    total2027: snapshot.total2027,
+    taxesSummary: snapshot.taxesSummary,
+    premisesSummary: snapshot.premisesSummary,
+    notices: snapshot.notices,
+  };
+}
+
+function renderCommercialDocumentPdf(params: {
+  docType: 'PROPOSTA' | 'PV';
+  title: string;
+  code: string;
+  subtitleLine: string;
+  metaRows: Array<{ label: string; value: string }>;
+  seller: { name: string; cnpj: string; uf: string };
+  buyer: { name: string; cnpj: string; uf: string; municipio: string };
+  statusInfoLine: string;
+  items: ReturnType<typeof toPublicProposalPayload>['items'];
+  total2027: number;
+  totalBarLabel: string;
+  conditionsLines: string[];
+  taxesSummary: ReturnType<typeof toPublicProposalPayload>['taxesSummary'];
+  show2026Comparison: boolean;
+  totalSummaryLabel: string;
+  premisesSummary: ReturnType<typeof toPublicProposalPayload>['premisesSummary'];
+  footerText: string;
+}): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({ size: 'A4', margin: 40, bufferPages: true });
     const chunks: Buffer[] = [];
@@ -161,60 +287,132 @@ export async function generateProposalPdfBuffer(snapshot: ProposalSnapshot): Pro
     doc.on('error', reject);
 
     const pageWidth = doc.page.width - 80;
+    const accentColor = params.docType === 'PV' ? '#0F766E' : '#0F172A';
 
-    // Header
-    doc.font('Helvetica-Bold').fontSize(16).fillColor('#0F172A').text('PROPOSTA COMERCIAL — A PARTIR DE 01/01/2027', 40, 40);
-    doc
-      .font('Helvetica')
-      .fontSize(9)
-      .fillColor('#475569')
-      .text(
-        `Proposta: ${pub.code} (v${pub.version})  |  Emissão: ${pub.issuedAt.slice(0, 10)}  |  Validade: ${pub.validUntil.slice(0, 10)}`,
-        40,
-        62
-      );
+    // Top executive accent bar
+    doc.rect(40, 32, pageWidth * 0.72, 3).fill('#0F172A');
+    doc.rect(40 + pageWidth * 0.72, 32, pageWidth * 0.28, 3).fill('#0F766E');
 
-    doc.moveTo(40, 78).lineTo(40 + pageWidth, 78).strokeColor('#CBD5E1').stroke();
+    // Header: Left document title + Right metadata summary card
+    const headerTop = 44;
+    const rightCardW = 175;
+    const leftW = pageWidth - rightCardW - 14;
 
-    // Seller & Buyer info
-    let y = 88;
-    doc.font('Helvetica-Bold').fontSize(9.5).fillColor('#0F172A').text('FORNECEDOR / EMITENTE', 40, y);
-    doc.font('Helvetica-Bold').fontSize(9.5).text('DESTINATÁRIO / CLIENTE', 305, y);
-    y += 14;
-    doc.font('Helvetica').fontSize(9).fillColor('#334155');
-    const sellerNameHeight = doc.heightOfString(pub.seller.name || '', { width: 245 });
-    const buyerNameHeight = doc.heightOfString(pub.buyer.name || '', { width: 245 });
-    doc.text(`${pub.seller.name}`, 40, y, { width: 245 });
-    doc.text(`${pub.buyer.name}`, 305, y, { width: 245 });
-    y += Math.max(13, sellerNameHeight, buyerNameHeight) + 2;
-    doc.text(`CNPJ: ${pub.seller.cnpj || 'Não informado'}  |  UF: ${pub.seller.uf || '—'}`, 40, y, { width: 245 });
-    doc.text(
-      `CNPJ: ${pub.buyer.cnpj || 'Não informado'}  |  Destino: ${pub.buyer.municipio ? `${pub.buyer.municipio}/` : ''}${pub.buyer.uf || '—'}`,
-      305,
-      y,
-      { width: 245 }
+    doc.font('Helvetica-Bold').fontSize(8).fillColor(accentColor).text(
+      params.docType === 'PV' ? 'PEDIDO DE VENDA' : 'PROPOSTA COMERCIAL',
+      40,
+      headerTop
     );
+    doc.font('Helvetica-Bold').fontSize(15).fillColor('#0F172A').text(params.title, 40, headerTop + 12, {
+      width: leftW,
+    });
+    const titleH = doc.heightOfString(params.title, { width: leftW });
+    doc.font('Helvetica').fontSize(8.5).fillColor('#475569').text(
+      params.subtitleLine,
+      40,
+      headerTop + 14 + titleH,
+      { width: leftW }
+    );
+    const subtitleH = doc.heightOfString(params.subtitleLine, { width: leftW });
 
-    y += 22;
-    doc.font('Helvetica').fontSize(8.5).fillColor('#475569').text(`Status do cálculo: ${pub.statusLabel}  |  ${pub.subtotalLabel}`, 40, y);
+    let metaBodyH = 0;
+    const metaRowHeights: number[] = [];
+    doc.font('Helvetica-Bold').fontSize(7.5);
+    for (const mr of params.metaRows) {
+      const rh = Math.max(11, doc.heightOfString(mr.value, { width: rightCardW - 84 }) + 2);
+      metaRowHeights.push(rh);
+      metaBodyH += rh;
+    }
+    const metaCardH = 22 + metaBodyH + 6;
+    const rightX = 40 + pageWidth - rightCardW;
+    doc.rect(rightX, headerTop, rightCardW, metaCardH).fillAndStroke('#F8FAFC', '#CBD5E1');
+    doc.font('Helvetica-Bold').fontSize(10).fillColor('#0F172A').text(params.code, rightX + 8, headerTop + 6, {
+      width: rightCardW - 16,
+      align: 'right',
+    });
+    let my = headerTop + 21;
+    for (let mIdx = 0; mIdx < params.metaRows.length; mIdx++) {
+      const mr = params.metaRows[mIdx];
+      doc.font('Helvetica').fontSize(7.5).fillColor('#64748B').text(mr.label, rightX + 8, my, { width: 68 });
+      doc.font('Helvetica-Bold').fontSize(7.5).fillColor('#0F172A').text(mr.value, rightX + 76, my, {
+        width: rightCardW - 84,
+        align: 'right',
+      });
+      my += metaRowHeights[mIdx];
+    }
 
-    // Items Table Header
-    y += 18;
+    let y = Math.max(headerTop + 18 + titleH + subtitleH, headerTop + metaCardH) + 12;
+
+    // Two-column party panels
+    const colGap = 12;
+    const colW = (pageWidth - colGap) / 2;
+    const sellerSubText = `CNPJ: ${params.seller.cnpj || 'Não informado'}  ·  UF: ${params.seller.uf || '—'}`;
+    const buyerSubText = `CNPJ: ${params.buyer.cnpj || 'Não informado'}  ·  Destino: ${params.buyer.municipio ? `${params.buyer.municipio}/` : ''}${params.buyer.uf || '—'}`;
+
+    doc.font('Helvetica-Bold').fontSize(9.5);
+    const sellerNameH = doc.heightOfString(params.seller.name || '', { width: colW - 20 });
+    const buyerNameH = doc.heightOfString(params.buyer.name || '', { width: colW - 20 });
+    doc.font('Helvetica').fontSize(8);
+    const sellerSubH = doc.heightOfString(sellerSubText, { width: colW - 20 });
+    const buyerSubH = doc.heightOfString(buyerSubText, { width: colW - 20 });
+    const panelH = Math.max(sellerNameH + sellerSubH, buyerNameH + buyerSubH) + 34;
+
+    doc.rect(40, y, colW, panelH).fillAndStroke('#F8FAFC', '#E2E8F0');
+    doc.rect(40 + colW + colGap, y, colW, panelH).fillAndStroke('#F8FAFC', '#E2E8F0');
+
+    doc.font('Helvetica-Bold').fontSize(7.5).fillColor('#64748B').text('FORNECEDOR / EMITENTE', 50, y + 8);
+    doc.font('Helvetica-Bold').fontSize(9.5).fillColor('#0F172A').text(params.seller.name, 50, y + 20, {
+      width: colW - 20,
+    });
+    doc.font('Helvetica').fontSize(8).fillColor('#475569').text(sellerSubText, 50, y + 23 + sellerNameH, {
+      width: colW - 20,
+    });
+
+    const bx = 40 + colW + colGap;
+    doc.font('Helvetica-Bold').fontSize(7.5).fillColor('#64748B').text('DESTINATÁRIO / CLIENTE', bx + 10, y + 8);
+    doc.font('Helvetica-Bold').fontSize(9.5).fillColor('#0F172A').text(params.buyer.name, bx + 10, y + 20, {
+      width: colW - 20,
+    });
+    doc.font('Helvetica').fontSize(8).fillColor('#475569').text(buyerSubText, bx + 10, y + 23 + buyerNameH, {
+      width: colW - 20,
+    });
+
+    y += panelH + 10;
+    doc.font('Helvetica').fontSize(8).fillColor('#64748B').text(params.statusInfoLine, 40, y, { width: pageWidth });
+
+    // Items Table Layout Constants (total width across 40 .. 40 + pageWidth)
+    const colCodeX = 46;
+    const colCodeW = 82;
+    const colDescX = 132;
+    const colDescW = 186;
+    const colUnX = 322;
+    const colUnW = 24;
+    const colQtyX = 348;
+    const colQtyW = 48;
+    const colUnitX = 400;
+    const colUnitW = 68;
+    const colTotX = 472;
+    const colTotW = 77;
+    const taxLineX = colDescX;
+    const taxLineW = colTotX + colTotW - taxLineX; // exact right edge alignment (417pt)
+
+    y += 16;
     const drawTableHeader = (topY: number) => {
-      doc.rect(40, topY, pageWidth, 20).fill('#F1F5F9');
-      doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#0F172A');
-      doc.text('Código', 45, topY + 6, { width: 65 });
-      doc.text('Descrição da Mercadoria', 112, topY + 6, { width: 205 });
-      doc.text('UN', 320, topY + 6, { width: 30 });
-      doc.text('Qtd', 352, topY + 6, { width: 45, align: 'right' });
-      doc.text('Unit. 2027', 402, topY + 6, { width: 70, align: 'right' });
-      doc.text('Total 2027', 475, topY + 6, { width: 75, align: 'right' });
-      return topY + 24;
+      doc.rect(40, topY, pageWidth, 22).fill('#0F172A');
+      doc.font('Helvetica-Bold').fontSize(8).fillColor('#FFFFFF');
+      doc.text('Código', colCodeX, topY + 7, { width: colCodeW });
+      doc.text('Descrição da Mercadoria', colDescX, topY + 7, { width: colDescW });
+      doc.text('UN', colUnX, topY + 7, { width: colUnW, align: 'center' });
+      doc.text('Qtd', colQtyX, topY + 7, { width: colQtyW, align: 'right' });
+      doc.text('Unit. 2027', colUnitX, topY + 7, { width: colUnitW, align: 'right' });
+      doc.text('Total 2027', colTotX, topY + 7, { width: colTotW, align: 'right' });
+      return topY + 22;
     };
 
     y = drawTableHeader(y);
 
-    for (const item of pub.items) {
+    for (let idx = 0; idx < params.items.length; idx++) {
+      const item = params.items[idx];
       const t = item.taxes2027;
       const taxParts = [
         `ICMS (${formatPct(t.icmsRate)}): ${formatBRL(t.icms)}`,
@@ -225,38 +423,52 @@ export async function generateProposalPdfBuffer(snapshot: ProposalSnapshot): Pro
       if (t.difalFcp > 0) {
         taxParts.push(`DIFAL/FCP: ${formatBRL(t.difalFcp)}`);
       }
-      const taxLine = `${item.ncm ? `NCM ${item.ncm}  |  ` : ''}Impostos: ${taxParts.join('  ·  ')}`;
+      const taxLine = `${item.ncm ? `NCM ${item.ncm}  ·  ` : ''}Impostos: ${taxParts.join('  ·  ')}`;
+      const displayDesc =
+        item.description && item.description.trim() !== ''
+          ? item.description
+          : item.code || 'Mercadoria';
 
-      doc.font('Helvetica').fontSize(8.5);
-      const descHeight = doc.heightOfString(item.description, { width: 205 });
-      doc.font('Helvetica').fontSize(7.5);
-      const taxLineHeight = doc.heightOfString(taxLine, { width: pageWidth - 14 });
-      const blockHeight = Math.max(14, descHeight + 2) + taxLineHeight + 9;
+      doc.font('Helvetica-Bold').fontSize(7.8);
+      const codeHeight = doc.heightOfString(item.code || '', { width: colCodeW });
+      doc.font('Helvetica-Bold').fontSize(8.5);
+      const descHeight = doc.heightOfString(displayDesc, { width: colDescW });
+      doc.font('Helvetica').fontSize(7.2);
+      const taxLineHeight = doc.heightOfString(taxLine, { width: taxLineW });
 
-      if (y + blockHeight > 765) {
+      const padTop = 6;
+      const taxGap = 3;
+      const padBottom = 7;
+      const mainRowH = Math.max(13, codeHeight, descHeight);
+      const blockHeight = padTop + mainRowH + taxGap + taxLineHeight + padBottom;
+
+      if (y + blockHeight > 760) {
         doc.addPage();
         y = 40;
         y = drawTableHeader(y);
       }
 
-      doc.font('Helvetica').fontSize(8.5).fillColor('#1E293B');
-      const mainRowH = Math.max(14, descHeight + 2);
-      doc.text(item.code, 45, y, { width: 65 });
-      doc.text(item.description, 112, y, { width: 205 });
-      doc.text(item.unit, 320, y, { width: 30 });
-      doc.text(item.quantity.toLocaleString('pt-BR'), 352, y, { width: 45, align: 'right' });
-      doc.text(formatBRL(item.unitPrice2027, item.priceDecimals), 402, y, { width: 70, align: 'right' });
-      doc.text(formatBRL(item.total2027, 2), 475, y, { width: 75, align: 'right' });
-      y += mainRowH + 1;
+      if (idx % 2 === 1) {
+        doc.rect(40, y, pageWidth, blockHeight).fill('#F8FAFC');
+      }
 
-      // Compact single-line per-item tax strip
-      const stripH = taxLineHeight + 4;
-      doc.rect(44, y - 1, pageWidth - 8, stripH).fill('#F8FAFC');
-      doc.font('Helvetica').fontSize(7.5).fillColor('#475569').text(taxLine, 48, y + 1, {
-        width: pageWidth - 16,
-      });
-      y += stripH + 4;
-      doc.moveTo(40, y - 2).lineTo(40 + pageWidth, y - 2).strokeColor('#E2E8F0').lineWidth(0.5).stroke();
+      const contentTop = y + padTop;
+      doc.font('Helvetica-Bold').fontSize(7.8).fillColor('#334155').text(item.code || '—', colCodeX, contentTop, { width: colCodeW });
+      doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#0F172A').text(displayDesc, colDescX, contentTop, { width: colDescW });
+      doc.font('Helvetica').fontSize(8.5).fillColor('#475569').text(item.unit, colUnX, contentTop, { width: colUnW, align: 'center' });
+      doc.font('Helvetica').fontSize(8.5).fillColor('#334155').text(item.quantity.toLocaleString('pt-BR'), colQtyX, contentTop, { width: colQtyW, align: 'right' });
+      doc.font('Helvetica').fontSize(8.5).fillColor('#0F172A').text(formatBRL(item.unitPrice2027, item.priceDecimals), colUnitX, contentTop, { width: colUnitW, align: 'right' });
+      doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#0F172A').text(formatBRL(item.total2027, 2), colTotX, contentTop, { width: colTotW, align: 'right' });
+
+      doc.font('Helvetica').fontSize(7.2).fillColor('#64748B').text(
+        taxLine,
+        taxLineX,
+        contentTop + mainRowH + taxGap,
+        { width: taxLineW }
+      );
+
+      y += blockHeight;
+      doc.moveTo(40, y).lineTo(40 + pageWidth, y).strokeColor('#E2E8F0').lineWidth(0.5).stroke();
     }
 
     // Grand total bar
@@ -265,65 +477,48 @@ export async function generateProposalPdfBuffer(snapshot: ProposalSnapshot): Pro
       y = 40;
     }
     y += 8;
-    doc.rect(40, y, pageWidth, 24).fill('#0F172A');
-    doc.font('Helvetica-Bold').fontSize(10).fillColor('#FFFFFF');
-    doc.text('TOTAL DA PROPOSTA (A PARTIR DE 01/01/2027)', 48, y + 7);
-    doc.text(formatBRL(pub.total2027), 420, y + 7, { width: 125, align: 'right' });
-    y += 34;
+    doc.rect(40, y, pageWidth, 26).fill('#0F172A');
+    doc.font('Helvetica-Bold').fontSize(9.5).fillColor('#FFFFFF');
+    doc.text(params.totalBarLabel, 50, y + 8);
+    doc.fontSize(11).text(formatBRL(params.total2027), 415, y + 7, { width: 130, align: 'right' });
+    y += 38;
 
-    // Commercial Conditions
-    doc.font('Helvetica-Bold').fontSize(9.5).fillColor('#0F172A').text('CONDIÇÕES COMERCIAIS', 40, y);
-    y += 13;
-    doc.font('Helvetica').fontSize(8.5).fillColor('#334155');
-    doc.text(
-      `Validade da proposta: ${pub.commercialConditions.validityDays} dias (até ${pub.validUntil.slice(0, 10)})  |  Prazo de entrega: ${pub.commercialConditions.deliveryDays} dias`,
-      40,
-      y
+    // Commercial Conditions panel
+    doc.font('Helvetica').fontSize(8.5);
+    const condTextHeight = params.conditionsLines.reduce(
+      (acc, line) => acc + doc.heightOfString(line, { width: pageWidth - 20 }) + 3,
+      0
     );
-    y += 12;
-    doc.text(`Condição de pagamento: ${pub.commercialConditions.paymentTerms}`, 40, y);
-    if (pub.commercialConditions.commercialNotes) {
-      y += 12;
-      doc.text(`Observações: ${pub.commercialConditions.commercialNotes}`, 40, y, { width: pageWidth });
-      y += doc.heightOfString(pub.commercialConditions.commercialNotes, { width: pageWidth });
+    if (y + condTextHeight + 28 > 750) {
+      doc.addPage();
+      y = 40;
     }
-    y += 16;
+    const condBoxH = condTextHeight + 26;
+    doc.rect(40, y, pageWidth, condBoxH).fillAndStroke('#F8FAFC', '#E2E8F0');
+    doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#0F172A').text('CONDIÇÕES COMERCIAIS', 50, y + 8);
+    let cy = y + 21;
+    doc.font('Helvetica').fontSize(8.5).fillColor('#334155');
+    for (const line of params.conditionsLines) {
+      doc.text(line, 50, cy, { width: pageWidth - 20 });
+      cy += doc.heightOfString(line, { width: pageWidth - 20 }) + 3;
+    }
+    y += condBoxH + 14;
 
-    // Taxes Summary Table (ONLY taxes and values, NO PIS/COFINS, NO Créditos estimados, NO 2026 column when hidden)
+    // Taxes Summary Table
     if (y > 560) {
       doc.addPage();
       y = 40;
     }
-    doc.font('Helvetica-Bold').fontSize(9.5).fillColor('#0F172A').text('IMPOSTOS DA OPERAÇÃO (A PARTIR DE 01/01/2027)', 40, y);
+    doc.font('Helvetica-Bold').fontSize(9).fillColor('#0F172A').text('IMPOSTOS DA OPERAÇÃO (A PARTIR DE 01/01/2027)', 40, y);
     y += 14;
 
-    const ts = pub.taxesSummary;
+    const ts = params.taxesSummary;
     const taxRows: Array<{ label: string; col26: string; col27: string; bold?: boolean }> = [
-      {
-        label: 'Total dos produtos',
-        col26: formatBRL(ts.totalProducts2026),
-        col27: formatBRL(ts.totalProducts2027),
-      },
-      {
-        label: 'ICMS',
-        col26: formatBRL(ts.taxes2026?.icms),
-        col27: formatBRL(ts.taxes2027.icms),
-      },
-      {
-        label: 'CBS',
-        col26: '—',
-        col27: formatBRL(ts.taxes2027.cbs),
-      },
-      {
-        label: 'IBS',
-        col26: '—',
-        col27: formatBRL(ts.taxes2027.ibs),
-      },
-      {
-        label: 'IPI',
-        col26: formatBRL(ts.taxes2026?.ipi),
-        col27: formatBRL(ts.taxes2027.ipi),
-      },
+      { label: 'Total dos produtos', col26: formatBRL(ts.totalProducts2026), col27: formatBRL(ts.totalProducts2027) },
+      { label: 'ICMS', col26: formatBRL(ts.taxes2026?.icms), col27: formatBRL(ts.taxes2027.icms) },
+      { label: 'CBS', col26: '—', col27: formatBRL(ts.taxes2027.cbs) },
+      { label: 'IBS', col26: '—', col27: formatBRL(ts.taxes2027.ibs) },
+      { label: 'IPI', col26: formatBRL(ts.taxes2026?.ipi), col27: formatBRL(ts.taxes2027.ipi) },
     ];
     if (ts.taxes2027.difalFcp > 0 || (ts.taxes2026?.difalFcp || 0) > 0) {
       taxRows.push({
@@ -333,77 +528,146 @@ export async function generateProposalPdfBuffer(snapshot: ProposalSnapshot): Pro
       });
     }
     taxRows.push({
-      label: 'Total da proposta',
+      label: params.totalSummaryLabel,
       col26: formatBRL(ts.totalPurchase2026),
       col27: formatBRL(ts.totalPurchase2027),
       bold: true,
     });
 
-    // Table header
-    doc.rect(40, y, pageWidth, 18).fill('#E2E8F0');
-    doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#0F172A');
-    if (pub.show2026Comparison) {
-      doc.text('Imposto / Componente', 45, y + 5, { width: 245 });
-      doc.text('Cenário de 2026', 295, y + 5, { width: 120, align: 'right' });
-      doc.text('A partir de 01/01/2027', 420, y + 5, { width: 125, align: 'right' });
+    doc.rect(40, y, pageWidth, 19).fill('#E2E8F0');
+    doc.font('Helvetica-Bold').fontSize(8).fillColor('#0F172A');
+    if (params.show2026Comparison) {
+      doc.text('Imposto / Componente', 48, y + 5.5, { width: 245 });
+      doc.text('Cenário de 2026', 295, y + 5.5, { width: 120, align: 'right' });
+      doc.text('A partir de 01/01/2027', 420, y + 5.5, { width: 125, align: 'right' });
     } else {
-      doc.text('Imposto / Componente', 45, y + 5, { width: 360 });
-      doc.text('A partir de 01/01/2027', 410, y + 5, { width: 135, align: 'right' });
+      doc.text('Imposto / Componente', 48, y + 5.5, { width: 360 });
+      doc.text('A partir de 01/01/2027', 410, y + 5.5, { width: 135, align: 'right' });
     }
-    y += 20;
+    y += 21;
 
     for (let idx = 0; idx < taxRows.length; idx++) {
       const row = taxRows[idx];
       if (row.bold) {
-        doc.rect(40, y - 2, pageWidth, 16).fill('#F1F5F9');
+        doc.rect(40, y - 2, pageWidth, 17).fill('#F1F5F9');
       } else if (idx % 2 === 1) {
         doc.rect(40, y - 2, pageWidth, 15).fill('#F8FAFC');
       }
-      doc.font(row.bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(8.5).fillColor('#1E293B');
-      if (pub.show2026Comparison) {
-        doc.text(row.label, 45, y, { width: 245 });
+      doc.font(row.bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(8.5).fillColor('#0F172A');
+      if (params.show2026Comparison) {
+        doc.text(row.label, 48, y, { width: 245 });
         doc.text(row.col26, 295, y, { width: 120, align: 'right' });
         doc.text(row.col27, 420, y, { width: 125, align: 'right' });
       } else {
-        doc.text(row.label, 45, y, { width: 360 });
+        doc.text(row.label, 48, y, { width: 360 });
         doc.text(row.col27, 410, y, { width: 135, align: 'right' });
       }
       y += 16;
       doc.moveTo(40, y - 2).lineTo(40 + pageWidth, y - 2).strokeColor('#E2E8F0').lineWidth(0.5).stroke();
     }
-    y += 10;
+    y += 12;
 
-    // Premises used
-    if (pub.premisesSummary.length > 0) {
+    if (params.premisesSummary.length > 0) {
       if (y > 670) {
         doc.addPage();
         y = 40;
       }
-      doc.font('Helvetica-Bold').fontSize(9).fillColor('#0F172A').text('PREMISSAS IDENTIFICADAS NESTA VERSÃO', 40, y);
-      y += 13;
-      doc.font('Helvetica').fontSize(8.5).fillColor('#334155');
-      for (const p of pub.premisesSummary) {
-        doc.text(`• ${p.label}: ${p.valueDisplay} (${p.status})`, 45, y, { width: pageWidth - 10 });
-        y += 12;
+      doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#0F172A').text('PREMISSAS IDENTIFICADAS NESTA VERSÃO', 40, y);
+      y += 12;
+      doc.font('Helvetica').fontSize(8).fillColor('#475569');
+      for (const p of params.premisesSummary) {
+        doc.text(`• ${p.label}: ${p.valueDisplay} (${p.status})`, 46, y, { width: pageWidth - 12 });
+        y += 11;
       }
       y += 8;
     }
 
-    // AV-12 Footer
     if (y > 700) {
       doc.addPage();
       y = 40;
     }
-    doc.moveTo(40, y).lineTo(40 + pageWidth, y).strokeColor('#CBD5E1').stroke();
+    doc.moveTo(40, y).lineTo(40 + pageWidth, y).strokeColor('#CBD5E1').lineWidth(0.6).stroke();
     y += 8;
-    doc.font('Helvetica').fontSize(8.5).fillColor('#475569').text(
-      `Identificador: ${pub.code}-v${pub.version} (${pub.proposalId}) — ${pub.notices.pdfFooter}`,
-      40,
-      y,
-      { width: pageWidth }
-    );
+    doc.font('Helvetica').fontSize(8).fillColor('#64748B').text(params.footerText, 40, y, { width: pageWidth });
 
     doc.end();
+  });
+}
+
+export async function generateProposalPdfBuffer(snapshot: ProposalSnapshot): Promise<Buffer> {
+  const pub = toPublicProposalPayload(snapshot);
+  const conditionsLines = [
+    `Validade da proposta: ${pub.commercialConditions.validityDays} dias (até ${pub.validUntil.slice(0, 10)})  |  Prazo de entrega: ${pub.commercialConditions.deliveryDays} dias`,
+    `Condição de pagamento: ${pub.commercialConditions.paymentTerms}`,
+  ];
+  if (pub.commercialConditions.commercialNotes) {
+    conditionsLines.push(`Observações: ${pub.commercialConditions.commercialNotes}`);
+  }
+
+  return renderCommercialDocumentPdf({
+    docType: 'PROPOSTA',
+    title: 'PROPOSTA COMERCIAL — A PARTIR DE 01/01/2027',
+    code: `${pub.code} (v${pub.version})`,
+    subtitleLine: `Documento comercial com valores vigentes a partir de ${pub.baseDate}`,
+    metaRows: [
+      { label: 'Emissão', value: pub.issuedAt.slice(0, 10) },
+      { label: 'Validade', value: pub.validUntil.slice(0, 10) },
+      { label: 'Regras', value: pub.ruleVersion },
+    ],
+    seller: pub.seller,
+    buyer: pub.buyer,
+    statusInfoLine: `Status do cálculo: ${pub.statusLabel}  ·  ${pub.subtotalLabel}`,
+    items: pub.items,
+    total2027: pub.total2027,
+    totalBarLabel: 'TOTAL DA PROPOSTA (A PARTIR DE 01/01/2027)',
+    conditionsLines,
+    taxesSummary: pub.taxesSummary,
+    show2026Comparison: pub.show2026Comparison,
+    totalSummaryLabel: 'Total da proposta',
+    premisesSummary: pub.premisesSummary,
+    footerText: `Identificador: ${pub.code}-v${pub.version} (${pub.proposalId}) — ${pub.notices.pdfFooter}`,
+  });
+}
+
+export async function generateSalesOrderPdfBuffer(snapshot: SalesOrderSnapshot): Promise<Buffer> {
+  const conditionsLines = [
+    `Proposta de origem: ${snapshot.proposalCode} (v${snapshot.proposalVersion})  |  Prazo de entrega: ${snapshot.commercialConditions.deliveryDays} dias`,
+    `Condição de pagamento: ${snapshot.commercialConditions.paymentTerms}`,
+  ];
+  if (snapshot.buyerOrderRef) {
+    conditionsLines.push(`Pedido / OC do cliente: ${snapshot.buyerOrderRef}`);
+  }
+  if (snapshot.commercialConditions.notes) {
+    conditionsLines.push(`Observações do pedido: ${snapshot.commercialConditions.notes}`);
+  }
+
+  const metaRows = [
+    { label: 'Emissão PV', value: snapshot.issuedAt.slice(0, 10) },
+    { label: 'Proposta orig.', value: `${snapshot.proposalCode} v${snapshot.proposalVersion}` },
+    { label: 'Situação', value: snapshot.status },
+  ];
+  if (snapshot.buyerOrderRef) {
+    metaRows.push({ label: 'OC Cliente', value: snapshot.buyerOrderRef });
+  }
+
+  return renderCommercialDocumentPdf({
+    docType: 'PV',
+    title: 'PEDIDO DE VENDA (PV) — A PARTIR DE 01/01/2027',
+    code: snapshot.code,
+    subtitleLine: `Novo documento gerado a partir da proposta ${snapshot.proposalCode} (v${snapshot.proposalVersion})`,
+    metaRows,
+    seller: snapshot.seller,
+    buyer: snapshot.buyer,
+    statusInfoLine: `Documento vinculado à proposta ${snapshot.proposalCode} v${snapshot.proposalVersion}  ·  Regras ${snapshot.ruleVersion}`,
+    items: snapshot.items,
+    total2027: snapshot.total2027,
+    totalBarLabel: 'TOTAL DO PEDIDO DE VENDA (A PARTIR DE 01/01/2027)',
+    conditionsLines,
+    taxesSummary: snapshot.taxesSummary,
+    show2026Comparison: snapshot.show2026ComparisonInPdf,
+    totalSummaryLabel: 'Total do pedido de venda',
+    premisesSummary: snapshot.premisesSummary,
+    footerText: `Identificador PV: ${snapshot.code} (${snapshot.orderId}) · Origem: ${snapshot.proposalCode}-v${snapshot.proposalVersion} — ${snapshot.notices.pdfFooter}`,
   });
 }
 

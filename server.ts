@@ -22,11 +22,15 @@ import {
 } from './src/server/db.js';
 import { parseSpreadsheet, parseUploadedDocument } from './src/server/documentParser.js';
 import {
+  buildSalesOrderSnapshot,
   generateExcelBuffer,
   generateInternalMemoryPdfBuffer,
   generateProposalPdfBuffer,
+  generateSalesOrderPdfBuffer,
   ProposalSnapshot,
+  SalesOrderSnapshot,
   toPublicProposalPayload,
+  toPublicSalesOrderPayload,
 } from './src/server/exportGenerator.js';
 import { runAllAcceptanceTests } from './src/server/testSuite.js';
 import { APP_CONFIG } from './src/shared/config.js';
@@ -50,7 +54,7 @@ dotenv.config();
 initDatabase();
 
 const app = express();
-app.use(express.json({ limit: '15mb' }));
+app.use(express.json({ limit: '20mb' }));
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -344,39 +348,50 @@ app.delete('/api/company/account', requireAuth, requireRole('company_admin'), (r
 });
 
 // === DOCUMENT UPLOAD & PARSING ===
-app.post('/api/documents/upload', requireAuth, upload.single('file'), async (req: AuthedRequest, res, next) => {
-  try {
-    const user = req.auth!;
-    if (!req.file) {
-      res.status(400).json({ error: 'Nenhum arquivo enviado.' });
-      return;
-    }
+const pendingChunkUploads = new Map<
+  string,
+  {
+    companyId: string;
+    userId: string;
+    chunks: string[];
+    totalChunks: number;
+    createdAt: number;
+  }
+>();
 
-    let originalFilename = req.file.originalname;
-    try {
-      const utf8Name = Buffer.from(req.file.originalname, 'latin1').toString('utf8');
-      if (utf8Name !== req.file.originalname && !utf8Name.includes('\uFFFD')) {
-        originalFilename = utf8Name;
-      }
-    } catch {
-      // keep raw originalname
+function cleanupExpiredChunkUploads() {
+  const cutoff = Date.now() - 10 * 60 * 1000;
+  for (const [id, entry] of pendingChunkUploads.entries()) {
+    if (entry.createdAt < cutoff) {
+      pendingChunkUploads.delete(id);
     }
+  }
+}
 
-    const parsed = await parseUploadedDocument({
-      filename: originalFilename,
-      mimeType: req.file.mimetype,
-      buffer: req.file.buffer,
-      companyCnpj: user.companyCnpj,
-    });
+async function processUploadedDocumentForUser(params: {
+  user: NonNullable<AuthedRequest['auth']>;
+  originalFilename: string;
+  mimeType: string;
+  fileBuffer: Buffer;
+}) {
+  const { user, originalFilename, mimeType, fileBuffer } = params;
+  const parsed = await parseUploadedDocument({
+    filename: originalFilename,
+    mimeType,
+    buffer: fileBuffer,
+    companyCnpj: user.companyCnpj,
+  });
 
   if (!parsed.success || !parsed.simulationInput) {
-    // Still preserve raw file if not blocked by malware signature so user doesn't lose context
-    res.status(422).json({
-      error: parsed.errorMessage || 'Não foi possível interpretar o documento.',
-      warnings: parsed.warnings,
-      summaryMessage: parsed.summaryMessage,
-    });
-    return;
+    return {
+      ok: false as const,
+      status: 422,
+      body: {
+        error: parsed.errorMessage || 'Não foi possível interpretar o documento.',
+        warnings: parsed.warnings,
+        summaryMessage: parsed.summaryMessage,
+      },
+    };
   }
 
   const docId = `doc-${crypto.randomUUID().slice(0, 12)}`;
@@ -388,9 +403,9 @@ app.post('/api/documents/upload', requireAuth, upload.single('file'), async (req
     docId,
     user.companyId,
     originalFilename,
-    req.file.mimetype,
-    req.file.size,
-    req.file.buffer.toString('base64'),
+    mimeType,
+    fileBuffer.length,
+    fileBuffer.toString('base64'),
     parsed.sourceType,
     JSON.stringify({
       summaryMessage: parsed.summaryMessage,
@@ -402,7 +417,6 @@ app.post('/api/documents/upload', requireAuth, upload.single('file'), async (req
     now
   );
 
-  // Auto-save initial simulation so progress is never lost
   const ruleBundle = getLatestPublishedRuleBundle();
   const simId = `sim-${crypto.randomUUID().slice(0, 12)}`;
   const company = db
@@ -452,7 +466,10 @@ app.post('/api/documents/upload', requireAuth, upload.single('file'), async (req
     now
   );
 
-    res.status(201).json({
+  return {
+    ok: true as const,
+    status: 201,
+    body: {
       documentId: docId,
       simulationId: simId,
       sourceType: parsed.sourceType,
@@ -463,7 +480,133 @@ app.post('/api/documents/upload', requireAuth, upload.single('file'), async (req
       ocrUsed: parsed.ocrUsed,
       input: simInput,
       result: simResult,
+    },
+  };
+}
+
+function optionalMultipartUpload(req: AuthedRequest, res: express.Response, next: express.NextFunction) {
+  if (req.is('application/json')) {
+    next();
+    return;
+  }
+  upload.single('file')(req, res, next);
+}
+
+app.post('/api/documents/upload', requireAuth, optionalMultipartUpload, async (req: AuthedRequest, res, next) => {
+  try {
+    const user = req.auth!;
+    let originalFilename = '';
+    let mimeType = 'application/octet-stream';
+    let fileBuffer: Buffer;
+
+    if (req.file) {
+      originalFilename = req.file.originalname;
+      try {
+        const utf8Name = Buffer.from(req.file.originalname, 'latin1').toString('utf8');
+        if (utf8Name !== req.file.originalname && !utf8Name.includes('\uFFFD')) {
+          originalFilename = utf8Name;
+        }
+      } catch {
+        // keep raw originalname
+      }
+      mimeType = req.file.mimetype || mimeType;
+      fileBuffer = req.file.buffer;
+    } else if (req.body && typeof req.body.contentBase64 === 'string' && req.body.filename) {
+      originalFilename = String(req.body.filename);
+      mimeType = String(req.body.mimeType || mimeType);
+      fileBuffer = Buffer.from(req.body.contentBase64, 'base64');
+      if (fileBuffer.length > APP_CONFIG.maxUploadBytes) {
+        res.status(413).json({
+          error: `O arquivo excede o limite máximo permitido de ${(APP_CONFIG.maxUploadBytes / (1024 * 1024)).toFixed(0)} MB.`,
+        });
+        return;
+      }
+    } else {
+      res.status(400).json({ error: 'Nenhum arquivo enviado.' });
+      return;
+    }
+
+    const out = await processUploadedDocumentForUser({
+      user,
+      originalFilename,
+      mimeType,
+      fileBuffer,
     });
+    res.status(out.status).json(out.body);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/documents/upload-chunk', requireAuth, (req: AuthedRequest, res) => {
+  cleanupExpiredChunkUploads();
+  const user = req.auth!;
+  const { uploadId, index, totalChunks, dataBase64 } = req.body || {};
+  if (
+    typeof uploadId !== 'string' ||
+    !uploadId ||
+    typeof index !== 'number' ||
+    typeof totalChunks !== 'number' ||
+    totalChunks < 1 ||
+    totalChunks > 64 ||
+    index < 0 ||
+    index >= totalChunks ||
+    typeof dataBase64 !== 'string'
+  ) {
+    res.status(400).json({ error: 'Parte do arquivo inválida.' });
+    return;
+  }
+
+  let entry = pendingChunkUploads.get(uploadId);
+  if (!entry) {
+    entry = {
+      companyId: user.companyId,
+      userId: user.id,
+      chunks: new Array(totalChunks).fill(''),
+      totalChunks,
+      createdAt: Date.now(),
+    };
+    pendingChunkUploads.set(uploadId, entry);
+  }
+  if (entry.companyId !== user.companyId || entry.totalChunks !== totalChunks) {
+    res.status(403).json({ error: 'Envio de partes inválido.' });
+    return;
+  }
+  entry.chunks[index] = dataBase64;
+  res.json({ ok: true, index });
+});
+
+app.post('/api/documents/upload-commit', requireAuth, async (req: AuthedRequest, res, next) => {
+  try {
+    const user = req.auth!;
+    const { uploadId, filename, mimeType } = req.body || {};
+    const entry = typeof uploadId === 'string' ? pendingChunkUploads.get(uploadId) : undefined;
+    if (!entry || entry.companyId !== user.companyId) {
+      res.status(400).json({ error: 'Envio expirado ou não localizado. Tente enviar novamente.' });
+      return;
+    }
+    if (entry.chunks.some((c) => !c)) {
+      res.status(400).json({ error: 'Arquivo incompleto. Tente enviar novamente.' });
+      return;
+    }
+    pendingChunkUploads.delete(uploadId);
+
+    const buffers = entry.chunks.map((c) => Buffer.from(c, 'base64'));
+    const fileBuffer = Buffer.concat(buffers);
+    if (fileBuffer.length > APP_CONFIG.maxUploadBytes) {
+      res.status(413).json({
+        error: `O arquivo excede o limite máximo permitido de ${(APP_CONFIG.maxUploadBytes / (1024 * 1024)).toFixed(0)} MB.`,
+      });
+      return;
+    }
+
+    const out = await processUploadedDocumentForUser({
+      user,
+      originalFilename: String(filename || 'documento'),
+      mimeType: String(mimeType || 'application/octet-stream'),
+      fileBuffer,
+    });
+    res.status(out.status).json(out.body);
   } catch (err) {
     next(err);
   }
@@ -936,7 +1079,7 @@ app.get('/api/proposals', requireAuth, (req: AuthedRequest, res) => {
 
   const rows = db
     .prepare(
-      `SELECT p.*, o.code as linked_order_code
+      `SELECT p.*, o.id as linked_order_id, o.code as linked_order_code, o.public_token as linked_order_public_token
        FROM proposals p
        LEFT JOIN sales_orders o ON o.proposal_id = p.id
        WHERE p.company_id = ?
@@ -966,7 +1109,9 @@ app.get('/api/proposals', requireAuth, (req: AuthedRequest, res) => {
       total2027: snap.result.totals.total2027,
       hasProvisionalPremises: snap.result.hasProvisionalPremises,
       affectedByNewerRule: Boolean(p.affected_by_newer_rule),
+      linkedOrderId: p.linked_order_id || null,
       linkedOrderCode: p.linked_order_code || null,
+      linkedOrderPublicToken: p.linked_order_public_token || null,
     };
   });
 
@@ -1260,6 +1405,32 @@ app.post('/api/proposals/:id/recalculate-new-rule', requireAuth, (req: AuthedReq
   });
 });
 
+function resolveOrderSnapshot(orderRow: any): SalesOrderSnapshot | null {
+  if (orderRow.snapshot_json) {
+    try {
+      return JSON.parse(orderRow.snapshot_json) as SalesOrderSnapshot;
+    } catch {
+      // fall through
+    }
+  }
+  const propRow = db
+    .prepare('SELECT * FROM proposals WHERE id = ? AND company_id = ?')
+    .get(orderRow.proposal_id, orderRow.company_id) as any;
+  if (!propRow?.snapshot_json) return null;
+  const propSnap = JSON.parse(propRow.snapshot_json) as ProposalSnapshot;
+  return buildSalesOrderSnapshot({
+    orderId: orderRow.id,
+    code: orderRow.code,
+    status: orderRow.status || 'Confirmado',
+    issuedAt: orderRow.created_at,
+    buyerOrderRef: orderRow.buyer_order_ref || '',
+    deliveryDays: orderRow.delivery_days || propSnap.commercialConditions.deliveryDays,
+    paymentTerms: orderRow.payment_terms || propSnap.commercialConditions.paymentTerms,
+    notes: orderRow.notes ?? propSnap.commercialConditions.commercialNotes ?? '',
+    proposalSnapshot: propSnap,
+  });
+}
+
 app.post('/api/proposals/:id/create-order', requireAuth, (req: AuthedRequest, res) => {
   const user = req.auth!;
   const row = db
@@ -1271,27 +1442,107 @@ app.post('/api/proposals/:id/create-order', requireAuth, (req: AuthedRequest, re
   }
   if (row.status === 'Vencida' || new Date(row.valid_until).getTime() < Date.now()) {
     db.prepare("UPDATE proposals SET status = 'Vencida' WHERE id = ?").run(row.id);
-    res.status(409).json({ error: 'Proposta vencida não pode gerar pedido sem nova versão.' });
+    res.status(409).json({ error: 'Proposta vencida não pode gerar PV sem nova versão.' });
     return;
   }
 
-  const snap = JSON.parse(row.snapshot_json) as ProposalSnapshot;
+  const existing = db
+    .prepare('SELECT * FROM sales_orders WHERE proposal_id = ? AND company_id = ?')
+    .get(row.id, user.companyId) as any;
+  if (existing) {
+    const snap = resolveOrderSnapshot(existing);
+    res.status(200).json({
+      id: existing.id,
+      code: existing.code,
+      proposalId: row.id,
+      proposalCode: row.code,
+      publicToken: existing.public_token,
+      snapshot: snap,
+      alreadyExisted: true,
+    });
+    return;
+  }
+
+  const propSnap = JSON.parse(row.snapshot_json) as ProposalSnapshot;
   const orderId = `ord-${crypto.randomUUID().slice(0, 12)}`;
-  const orderCode = `PED-${new Date().getFullYear()}-${String(Math.floor(1000 + Math.random() * 9000))}`;
+  const orderCode = `PV-${new Date().getFullYear()}-${String(Math.floor(1000 + Math.random() * 9000))}`;
   const now = new Date().toISOString();
+  const publicToken = crypto.randomBytes(20).toString('hex');
+
+  const body = req.body || {};
+  const buyerOrderRef = typeof body.buyerOrderRef === 'string' ? body.buyerOrderRef.trim().slice(0, 80) : '';
+  const deliveryDays = Number(body.deliveryDays) > 0 ? Number(body.deliveryDays) : propSnap.commercialConditions.deliveryDays;
+  const paymentTerms =
+    typeof body.paymentTerms === 'string' && body.paymentTerms.trim()
+      ? body.paymentTerms.trim().slice(0, 200)
+      : propSnap.commercialConditions.paymentTerms;
+  const notes =
+    typeof body.notes === 'string'
+      ? body.notes.trim().slice(0, 1000)
+      : propSnap.commercialConditions.commercialNotes || '';
+
+  const orderSnapshot = buildSalesOrderSnapshot({
+    orderId,
+    code: orderCode,
+    status: 'Confirmado',
+    issuedAt: now,
+    buyerOrderRef,
+    deliveryDays,
+    paymentTerms,
+    notes,
+    proposalSnapshot: propSnap,
+  });
 
   db.prepare("UPDATE proposals SET status = 'Aprovada' WHERE id = ? AND status = 'Vigente'").run(row.id);
   db.prepare(
-    'INSERT INTO sales_orders (id, company_id, proposal_id, code, buyer_name, total_2027, status, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-  ).run(orderId, user.companyId, row.id, orderCode, row.buyer_name, snap.result.totals.total2027, 'Confirmado', user.id, now);
+    `INSERT INTO sales_orders (id, company_id, proposal_id, code, buyer_name, total_2027, status, buyer_order_ref, delivery_days, payment_terms, notes, public_token, snapshot_json, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    orderId,
+    user.companyId,
+    row.id,
+    orderCode,
+    row.buyer_name,
+    orderSnapshot.total2027,
+    'Confirmado',
+    buyerOrderRef,
+    deliveryDays,
+    paymentTerms,
+    notes,
+    publicToken,
+    JSON.stringify(orderSnapshot),
+    user.id,
+    now
+  );
 
-  res.status(201).json({ id: orderId, code: orderCode, proposalId: row.id, proposalCode: row.code });
+  recordAudit({
+    companyId: user.companyId,
+    entityType: 'sales_order',
+    entityId: orderId,
+    fieldName: 'created_from_proposal',
+    oldValue: null,
+    newValue: { code: orderCode, proposalCode: row.code, proposalVersion: row.version },
+    userId: user.id,
+    userName: user.name,
+  });
+
+  res.status(201).json({
+    id: orderId,
+    code: orderCode,
+    proposalId: row.id,
+    proposalCode: row.code,
+    publicToken,
+    snapshot: orderSnapshot,
+  });
 });
 
 app.get('/api/orders', requireAuth, (req: AuthedRequest, res) => {
   const rows = db
     .prepare(
-      `SELECT o.*, p.code as proposal_code, p.version as proposal_version, p.public_token as proposal_public_token
+      `SELECT o.id, o.company_id, o.proposal_id, o.code, o.buyer_name, o.total_2027, o.status,
+              o.buyer_order_ref, o.delivery_days, o.payment_terms, o.notes, o.public_token, o.created_at,
+              p.code as proposal_code, p.version as proposal_version, p.buyer_uf as buyer_uf,
+              p.rule_version as rule_version, p.public_token as proposal_public_token
        FROM sales_orders o
        JOIN proposals p ON p.id = o.proposal_id
        WHERE o.company_id = ?
@@ -1299,6 +1550,47 @@ app.get('/api/orders', requireAuth, (req: AuthedRequest, res) => {
     )
     .all(req.auth!.companyId);
   res.json({ orders: rows });
+});
+
+app.get('/api/orders/:id', requireAuth, (req: AuthedRequest, res) => {
+  const row = db
+    .prepare('SELECT * FROM sales_orders WHERE id = ? AND company_id = ?')
+    .get(req.params.id, req.auth!.companyId) as any;
+  if (!row) {
+    res.status(404).json({ error: 'Pedido de venda (PV) não encontrado.' });
+    return;
+  }
+  const snapshot = resolveOrderSnapshot(row);
+  if (!snapshot) {
+    res.status(404).json({ error: 'Documento do pedido de venda indisponível.' });
+    return;
+  }
+  res.json({
+    id: row.id,
+    code: row.code,
+    status: row.status,
+    publicToken: row.public_token,
+    snapshot,
+  });
+});
+
+app.get('/api/orders/:id/pdf', requireAuth, async (req: AuthedRequest, res) => {
+  const row = db
+    .prepare('SELECT * FROM sales_orders WHERE id = ? AND company_id = ?')
+    .get(req.params.id, req.auth!.companyId) as any;
+  if (!row) {
+    res.status(404).json({ error: 'Pedido de venda (PV) não encontrado.' });
+    return;
+  }
+  const snapshot = resolveOrderSnapshot(row);
+  if (!snapshot) {
+    res.status(404).json({ error: 'Documento do pedido de venda indisponível.' });
+    return;
+  }
+  const pdfBuf = await generateSalesOrderPdfBuffer(snapshot);
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename="${row.code}.pdf"`);
+  res.send(pdfBuf);
 });
 
 app.get('/api/proposals/:id/pdf', requireAuth, async (req: AuthedRequest, res) => {
@@ -1342,6 +1634,24 @@ app.get('/api/public/proposals/:token', (req, res) => {
   res.json({
     status: row.status,
     proposal: toPublicProposalPayload(snap),
+  });
+});
+
+// Public PV (Sales Order) view API (Strict allowlist, NO seller net/margin/confidential items!)
+app.get('/api/public/orders/:token', (req, res) => {
+  const row = db.prepare('SELECT * FROM sales_orders WHERE public_token = ?').get(req.params.token) as any;
+  if (!row) {
+    res.status(404).json({ error: 'Pedido de venda público não localizado.' });
+    return;
+  }
+  const snap = resolveOrderSnapshot(row);
+  if (!snap) {
+    res.status(404).json({ error: 'Pedido de venda indisponível.' });
+    return;
+  }
+  res.json({
+    status: row.status,
+    order: toPublicSalesOrderPayload(snap),
   });
 });
 

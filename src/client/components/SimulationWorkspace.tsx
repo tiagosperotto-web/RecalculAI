@@ -8,9 +8,11 @@ import {
   Link2,
   Plus,
   Share2,
+  ShoppingCart,
   Trash2,
   Undo2,
   Upload,
+  X,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { APP_CONFIG } from '../../shared/config';
@@ -25,6 +27,7 @@ import {
   SimulationResult,
 } from '../../shared/types';
 import { apiFetch, downloadAuthorizedFile } from '../api';
+import { CommercialDocumentSheet } from './CommercialDocumentSheet';
 import { NoticeBanner } from './NoticeBanner';
 
 export interface GeneratedProposalInfo {
@@ -33,6 +36,9 @@ export interface GeneratedProposalInfo {
   version: number;
   publicToken: string;
   publicPayload?: any;
+  linkedOrderId?: string | null;
+  linkedOrderCode?: string | null;
+  linkedOrderPublicToken?: string | null;
 }
 
 interface SimulationWorkspaceProps {
@@ -121,6 +127,28 @@ export const SimulationWorkspace: React.FC<SimulationWorkspaceProps> = ({
   const [linkCopied, setLinkCopied] = useState(false);
   const [summaryCopied, setSummaryCopied] = useState(false);
 
+  // PV (Sales Order) creation & viewer state
+  const [createdPv, setCreatedPv] = useState<{
+    id: string;
+    code: string;
+    publicToken?: string;
+    snapshot?: any;
+  } | null>(
+    initialProposal?.linkedOrderId && initialProposal?.linkedOrderCode
+      ? {
+          id: initialProposal.linkedOrderId,
+          code: initialProposal.linkedOrderCode,
+          publicToken: initialProposal.linkedOrderPublicToken || undefined,
+        }
+      : null
+  );
+  const [showCreatePvModal, setShowCreatePvModal] = useState(false);
+  const [pvBuyerOrderRef, setPvBuyerOrderRef] = useState('');
+  const [pvNotes, setPvNotes] = useState('');
+  const [creatingPv, setCreatingPv] = useState(false);
+  const [showPvDocumentModal, setShowPvDocumentModal] = useState(false);
+  const [pvLinkCopied, setPvLinkCopied] = useState(false);
+
   // Live deterministic calculation via shared engine
   const result: SimulationResult = useMemo(
     () => calculateSimulation(input, DEFAULT_RULE_BUNDLE),
@@ -139,6 +167,17 @@ export const SimulationWorkspace: React.FC<SimulationWorkspaceProps> = ({
     setSimulationId(initialSimulationId || initialInput.id);
     setGeneratedProp(initialProposal || null);
     setParentProposalId(initialProposal?.id || null);
+    setCreatedPv(
+      initialProposal?.linkedOrderId && initialProposal?.linkedOrderCode
+        ? {
+            id: initialProposal.linkedOrderId,
+            code: initialProposal.linkedOrderCode,
+            publicToken: initialProposal.linkedOrderPublicToken || undefined,
+          }
+        : null
+    );
+    setShowCreatePvModal(false);
+    setShowPvDocumentModal(false);
     setPropError(null);
     setConfirmDelete(false);
     const nextRes = calculateSimulation(initialInput, DEFAULT_RULE_BUNDLE);
@@ -283,6 +322,59 @@ export const SimulationWorkspace: React.FC<SimulationWorkspaceProps> = ({
       if (prop) setViewMode('proposta');
     } else {
       await persistSimulation(input, 'Atualização manual de itens');
+    }
+  };
+
+  const handleOpenPvFlow = async () => {
+    if (createdPv) {
+      if (!createdPv.snapshot) {
+        const orderRes = await apiFetch(`/api/orders/${createdPv.id}`).catch(() => null);
+        if (orderRes?.snapshot) {
+          setCreatedPv({
+            id: createdPv.id,
+            code: createdPv.code,
+            publicToken: orderRes.publicToken,
+            snapshot: orderRes.snapshot,
+          });
+        }
+      }
+      setShowPvDocumentModal(true);
+      return;
+    }
+    setPvBuyerOrderRef('');
+    setPvNotes(commercialNotes || '');
+    setShowCreatePvModal(true);
+  };
+
+  const handleConfirmCreatePv = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPropError(null);
+    setCreatingPv(true);
+    try {
+      const prop = await ensureProposal(false);
+      if (!prop) return;
+      const pvResp = await apiFetch(`/api/proposals/${prop.id}/create-order`, {
+        method: 'POST',
+        body: JSON.stringify({
+          buyerOrderRef: pvBuyerOrderRef,
+          deliveryDays,
+          paymentTerms,
+          notes: pvNotes,
+        }),
+      });
+      setCreatedPv({
+        id: pvResp.id,
+        code: pvResp.code,
+        publicToken: pvResp.publicToken,
+        snapshot: pvResp.snapshot,
+      });
+      setShowCreatePvModal(false);
+      setShowPvDocumentModal(true);
+      if (onProposalCreated) onProposalCreated();
+    } catch (err: any) {
+      setPropError(err.message || 'Erro ao gerar pedido de venda (PV).');
+    } finally {
+      setCreatingPv(false);
     }
   };
 
@@ -470,318 +562,373 @@ export const SimulationWorkspace: React.FC<SimulationWorkspaceProps> = ({
         </div>
       )}
 
-      {/* === MODE 1: PROPOSTA PRONTA (Direto ao ponto) === */}
+      {/* === MODE 1: PROPOSTA PRONTA (Layout executivo e geração direta de PV) === */}
       {viewMode === 'proposta' && (
-        <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-          {/* Proposal Header Summary */}
-          <div className="flex flex-wrap items-start justify-between gap-6 border-b border-slate-200 px-6 py-5">
-            <div className="space-y-1">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Proposta comercial · a partir de 01/01/2027
+        <CommercialDocumentSheet
+          docType="PROPOSTA"
+          code={generatedProp?.code}
+          version={generatedProp?.version}
+          statusLabel={result.overallStatus}
+          ruleVersion={input.ruleVersion}
+          baseDate={result.baseDate}
+          seller={{
+            name: companyDefaults?.name || 'Sua empresa',
+            cnpj: input.sellerCnpj || companyDefaults?.cnpj || '',
+            uf: input.sellerUf || companyDefaults?.uf || '',
+          }}
+          buyer={{
+            name: input.buyerName || 'Cliente a confirmar',
+            cnpj: input.buyerCnpj || '',
+            uf: input.buyerUf || '',
+            municipio: input.buyerMunicipio || '',
+          }}
+          conditions={{
+            validityDays,
+            deliveryDays,
+            paymentTerms,
+            notes: commercialNotes,
+          }}
+          items={visibleProposalItems.map((it) => {
+            const unitPrice = it.manualOverrideUnitPrice2027 ?? it.recommendedUnitPrice2027;
+            const itemTotal =
+              it.manualOverrideUnitPrice2027 != null
+                ? Number(
+                    (
+                      it.manualOverrideUnitPrice2027 * it.quantity +
+                      it.ipi2027 +
+                      it.cbs2027 +
+                      it.ibs2027
+                    ).toFixed(2)
+                  )
+                : it.total2027;
+            const difalFcp = Number(((it.difal2027 || 0) + (it.fcp2027 || 0)).toFixed(2));
+            return {
+              code: it.code,
+              description: it.description,
+              ncm: it.ncm,
+              unit: it.unit,
+              quantity: it.quantity,
+              unitPrice2027: unitPrice,
+              total2027: itemTotal,
+              priceDecimals: it.priceDecimals,
+              taxes2027: {
+                icmsRate: it.icmsEffectiveRate,
+                icms: it.icms2027,
+                cbsRate: it.cbsRate,
+                cbs: it.cbs2027,
+                ibsRate: it.ibsRate,
+                ibs: it.ibs2027,
+                ipiRate: it.ipi2027Rate,
+                ipi: it.ipi2027,
+                difalFcp,
+              },
+            };
+          })}
+          total2027={result.totals.total2027}
+          total2026={result.buyerCredits.totalPurchase2026}
+          show2026Comparison={show2026}
+          taxesSummary={{
+            totalProducts2026: show2026 ? result.totals.vProd2026 : null,
+            totalProducts2027,
+            totalPurchase2026: show2026 ? result.buyerCredits.totalPurchase2026 : null,
+            totalPurchase2027: result.totals.total2027,
+            taxes2026: show2026
+              ? {
+                  icms: result.buyerCredits.taxes2026.icms ?? 0,
+                  ipi: result.buyerCredits.taxes2026.ipi ?? 0,
+                  difalFcp: difalFcp2026,
+                }
+              : null,
+            taxes2027: {
+              icms: result.buyerCredits.taxes2027.icms,
+              cbs: result.buyerCredits.taxes2027.cbs,
+              ibs: result.buyerCredits.taxes2027.ibs,
+              ipi: result.buyerCredits.taxes2027.ipi,
+              difalFcp: difalFcp2027,
+            },
+          }}
+          statusInfoLine={result.subtotalLabel}
+          hiddenItemsNotice={
+            hiddenConfidentialCount > 0
+              ? `${hiddenConfidentialCount} item(ns) ocultado(s) desta proposta.`
+              : null
+          }
+          pendingAlert={
+            pendingItemsCount > 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-6 py-2.5 text-xs text-amber-950">
+                <span>
+                  Há {pendingItemsCount} item(ns) com informações pendentes fora desta prévia.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('editar')}
+                  className="font-semibold underline"
+                >
+                  Completar em Editar
+                </button>
               </div>
-              <h2 className="text-xl font-bold text-slate-900">
-                {input.buyerName || 'Cliente a confirmar'}
-              </h2>
-              <div className="text-xs text-slate-500">
-                {input.buyerCnpj ? `${input.buyerCnpj} · ` : ''}
-                {input.buyerUf ? `Destino: ${input.buyerUf} · ` : ''}
-                Validade {validityDays}d · Entrega {deliveryDays}d · {paymentTerms}
+            ) : undefined
+          }
+          actionsBar={
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white px-6 py-4 sm:px-8">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void ensureProposal(true)}
+                  disabled={generatingProp || (pendingItemsCount > 0 && !allowPartial)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  {generatingProp ? 'Gerando...' : 'Baixar PDF'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleOpenPvFlow()}
+                  disabled={generatingProp || creatingPv || (pendingItemsCount > 0 && !allowPartial)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-teal-700 bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
+                >
+                  <ShoppingCart className="h-3.5 w-3.5" />
+                  {createdPv ? `Abrir PV (${createdPv.code})` : 'Gerar PV'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const p = await ensureProposal(false);
+                    if (p) {
+                      await downloadAuthorizedFile(
+                        `/api/proposals/${p.id}/memory-pdf`,
+                        `memoria-${p.code}-v${p.version}.pdf`
+                      );
+                    }
+                  }}
+                  disabled={generatingProp || (pendingItemsCount > 0 && !allowPartial)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  Memória PDF
+                </button>
+
+                {simulationId && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void downloadAuthorizedFile(
+                        `/api/simulations/${simulationId}/excel`,
+                        `proposta-2027-${simulationId}.xlsx`
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <FileSpreadsheet className="h-3.5 w-3.5 text-teal-700" />
+                    Excel
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const p = await ensureProposal(false);
+                    if (p) {
+                      const url = `${window.location.origin}/proposta/${p.publicToken}`;
+                      navigator.clipboard?.writeText(url);
+                      setLinkCopied(true);
+                      setTimeout(() => setLinkCopied(false), 2000);
+                    }
+                  }}
+                  disabled={generatingProp || (pendingItemsCount > 0 && !allowPartial)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  {linkCopied ? <Check className="h-3.5 w-3.5 text-teal-700" /> : <Link2 className="h-3.5 w-3.5" />}
+                  {linkCopied ? 'Link copiado' : 'Copiar link'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const text =
+                      `Proposta ${generatedProp ? `${generatedProp.code} v${generatedProp.version}` : '2027'}\n` +
+                      `Cliente: ${input.buyerName || 'A confirmar'}${input.buyerUf ? ` (${input.buyerUf})` : ''}\n` +
+                      `Total a partir de 01/01/2027: ${formatBRL(result.totals.total2027)}\n` +
+                      `ICMS ${formatBRL(result.buyerCredits.taxes2027.icms)} · CBS ${formatBRL(result.buyerCredits.taxes2027.cbs)} · IBS ${formatBRL(result.buyerCredits.taxes2027.ibs)} · IPI ${formatBRL(result.buyerCredits.taxes2027.ipi)}`;
+                    navigator.clipboard?.writeText(text);
+                    setSummaryCopied(true);
+                    setTimeout(() => setSummaryCopied(false), 2000);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  {summaryCopied ? <Check className="h-3.5 w-3.5 text-teal-700" /> : <Copy className="h-3.5 w-3.5" />}
+                  {summaryCopied ? 'Copiado' : 'Resumo'}
+                </button>
+              </div>
+
+              <div className="flex items-center gap-3 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('editar')}
+                  className="font-medium text-slate-600 hover:text-slate-900"
+                >
+                  Editar itens ou condições
+                </button>
+                <button
+                  type="button"
+                  onClick={onGoToProposals}
+                  className="font-medium text-teal-800 hover:underline"
+                >
+                  Histórico
+                </button>
               </div>
             </div>
+          }
+        />
+      )}
 
-            <div className="text-right tabular-nums">
-              <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-                Total da proposta
+      {/* Modal: Create new PV document from this Proposal */}
+      {showCreatePvModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="text-xs font-semibold text-teal-800">Novo documento</div>
+                <h3 className="text-base font-bold text-slate-950">
+                  Gerar Pedido de Venda (PV)
+                </h3>
               </div>
-              <div className="text-3xl font-bold tracking-tight text-slate-900">
-                {formatBRL(result.totals.total2027)}
-              </div>
-              {show2026 && (
-                <div className="mt-0.5 text-xs text-slate-500">
-                  2026: {formatBRL(result.totals.total2026)}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {pendingItemsCount > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-6 py-2.5 text-xs text-amber-950">
-              <span>
-                Há {pendingItemsCount} item(ns) com informações pendentes fora desta prévia.
-              </span>
               <button
                 type="button"
-                onClick={() => setViewMode('editar')}
-                className="font-semibold underline"
+                onClick={() => setShowCreatePvModal(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
               >
-                Completar em Editar
+                <X className="h-4 w-4" />
               </button>
             </div>
-          )}
-
-          {/* Proposal Items Table (mirroring clean PDF format) */}
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-sm">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-left text-xs font-semibold text-slate-600">
-                  <th className="px-6 py-3">Mercadoria / Impostos</th>
-                  <th className="px-3 py-3 text-right">Qtd</th>
-                  <th className="px-3 py-3 text-right">Unit. 2027</th>
-                  <th className="px-6 py-3 text-right">Total 2027</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 tabular-nums">
-                {visibleProposalItems.map((it) => {
-                  const unitPrice = it.manualOverrideUnitPrice2027 ?? it.recommendedUnitPrice2027;
-                  const itemTotal =
-                    it.manualOverrideUnitPrice2027 != null
-                      ? Number(
-                          (
-                            it.manualOverrideUnitPrice2027 * it.quantity +
-                            it.ipi2027 +
-                            it.cbs2027 +
-                            it.ibs2027
-                          ).toFixed(2)
-                        )
-                      : it.total2027;
-                  const difalFcp = Number(((it.difal2027 || 0) + (it.fcp2027 || 0)).toFixed(2));
-                  const taxParts = [
-                    it.ncm ? `NCM ${it.ncm}` : null,
-                    `ICMS (${formatPct(it.icmsEffectiveRate)}): ${formatBRL(it.icms2027)}`,
-                    `CBS (${formatPct(it.cbsRate)}): ${formatBRL(it.cbs2027)}`,
-                    `IBS (${formatPct(it.ibsRate)}): ${formatBRL(it.ibs2027)}`,
-                    `IPI (${formatPct(it.ipi2027Rate)}): ${formatBRL(it.ipi2027)}`,
-                    difalFcp > 0 ? `DIFAL/FCP: ${formatBRL(difalFcp)}` : null,
-                  ].filter(Boolean);
-
-                  return (
-                    <tr key={it.id} className="hover:bg-slate-50/50">
-                      <td className="px-6 py-3.5">
-                        <div className="font-semibold text-slate-900">
-                          {it.code ? (
-                            <span className="mr-2 font-mono text-xs font-normal text-slate-400">
-                              {it.code}
-                            </span>
-                          ) : null}
-                          {it.description}
-                        </div>
-                        <div className="mt-1 text-xs text-slate-500">
-                          {taxParts.join(' · ')}
-                        </div>
-                      </td>
-                      <td className="px-3 py-3.5 text-right text-slate-700 whitespace-nowrap">
-                        {it.quantity} {it.unit}
-                      </td>
-                      <td className="px-3 py-3.5 text-right font-medium text-slate-900 whitespace-nowrap">
-                        {formatBRL(unitPrice, it.priceDecimals)}
-                      </td>
-                      <td className="px-6 py-3.5 text-right font-semibold text-slate-900 whitespace-nowrap">
-                        {formatBRL(itemTotal)}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+            <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+              Será emitido um novo Pedido de Venda vinculado a esta proposta, com todos os itens e impostos calculados para 01/01/2027.
+            </p>
+            <form onSubmit={handleConfirmCreatePv} className="mt-4 space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Pedido / OC do cliente (opcional)
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ex.: OC-4501"
+                  value={pvBuyerOrderRef}
+                  onChange={(e) => setPvBuyerOrderRef(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Observações do PV (opcional)
+                </label>
+                <textarea
+                  rows={2}
+                  value={pvNotes}
+                  onChange={(e) => setPvNotes(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCreatePvModal(false)}
+                  className="rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={creatingPv}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+                >
+                  <ShoppingCart className="h-3.5 w-3.5" />
+                  {creatingPv ? 'Gerando PV...' : 'Emitir Pedido de Venda'}
+                </button>
+              </div>
+            </form>
           </div>
+        </div>
+      )}
 
-          {hiddenConfidentialCount > 0 && (
-            <div className="border-t border-slate-100 px-6 py-2 text-xs text-slate-400">
-              {hiddenConfidentialCount} item(ns) ocultado(s) desta proposta.
-            </div>
-          )}
-
-          {/* Impostos da operação Summary Table */}
-          <div className="border-t border-slate-200 bg-slate-50/60 px-6 py-5">
-            <div className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Impostos da operação
-            </div>
-            <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-              <table className="w-full border-collapse text-xs tabular-nums">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-left font-semibold text-slate-600">
-                    <th className="px-4 py-2">Componente</th>
-                    {show2026 && <th className="px-4 py-2 text-right">Cenário de 2026</th>}
-                    <th className="px-4 py-2 text-right">A partir de 01/01/2027</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  <tr>
-                    <td className="px-4 py-2 text-slate-700">Total dos produtos</td>
-                    {show2026 && (
-                      <td className="px-4 py-2 text-right text-slate-600">
-                        {formatBRL(result.totals.vProd2026)}
-                      </td>
-                    )}
-                    <td className="px-4 py-2 text-right font-medium text-slate-900">
-                      {formatBRL(totalProducts2027)}
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="px-4 py-2 text-slate-700">ICMS</td>
-                    {show2026 && (
-                      <td className="px-4 py-2 text-right text-slate-600">
-                        {formatBRL(result.buyerCredits.taxes2026.icms)}
-                      </td>
-                    )}
-                    <td className="px-4 py-2 text-right text-slate-800">
-                      {formatBRL(result.buyerCredits.taxes2027.icms)}
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="px-4 py-2 text-slate-700">CBS</td>
-                    {show2026 && <td className="px-4 py-2 text-right text-slate-400">—</td>}
-                    <td className="px-4 py-2 text-right text-slate-800">
-                      {formatBRL(result.buyerCredits.taxes2027.cbs)}
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="px-4 py-2 text-slate-700">IBS</td>
-                    {show2026 && <td className="px-4 py-2 text-right text-slate-400">—</td>}
-                    <td className="px-4 py-2 text-right text-slate-800">
-                      {formatBRL(result.buyerCredits.taxes2027.ibs)}
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="px-4 py-2 text-slate-700">IPI</td>
-                    {show2026 && (
-                      <td className="px-4 py-2 text-right text-slate-600">
-                        {formatBRL(result.buyerCredits.taxes2026.ipi)}
-                      </td>
-                    )}
-                    <td className="px-4 py-2 text-right text-slate-800">
-                      {formatBRL(result.buyerCredits.taxes2027.ipi)}
-                    </td>
-                  </tr>
-                  {(difalFcp2027 > 0 || (show2026 && difalFcp2026 > 0)) && (
-                    <tr>
-                      <td className="px-4 py-2 text-slate-700">DIFAL / FCP</td>
-                      {show2026 && (
-                        <td className="px-4 py-2 text-right text-slate-600">
-                          {difalFcp2026 > 0 ? formatBRL(difalFcp2026) : '—'}
-                        </td>
-                      )}
-                      <td className="px-4 py-2 text-right text-slate-800">
-                        {difalFcp2027 > 0 ? formatBRL(difalFcp2027) : '—'}
-                      </td>
-                    </tr>
-                  )}
-                  <tr className="bg-slate-50 font-semibold text-slate-900">
-                    <td className="px-4 py-2.5">Total da proposta</td>
-                    {show2026 && (
-                      <td className="px-4 py-2.5 text-right">
-                        {formatBRL(result.buyerCredits.totalPurchase2026)}
-                      </td>
-                    )}
-                    <td className="px-4 py-2.5 text-right text-sm">
-                      {formatBRL(result.totals.total2027)}
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* Bottom Clean Actions Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-6 py-4">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void ensureProposal(true)}
-                disabled={generatingProp || (pendingItemsCount > 0 && !allowPartial)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-              >
-                <Download className="h-3.5 w-3.5" />
-                {generatingProp ? 'Gerando...' : 'Baixar PDF'}
-              </button>
-
-              <button
-                type="button"
-                onClick={async () => {
-                  const p = await ensureProposal(false);
-                  if (p) {
-                    await downloadAuthorizedFile(
-                      `/api/proposals/${p.id}/memory-pdf`,
-                      `memoria-${p.code}-v${p.version}.pdf`
-                    );
-                  }
-                }}
-                disabled={generatingProp || (pendingItemsCount > 0 && !allowPartial)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                <FileText className="h-3.5 w-3.5" />
-                Memória PDF
-              </button>
-
-              {simulationId && (
+      {/* Modal: View newly created PV document */}
+      {showPvDocumentModal && createdPv?.snapshot && (
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/60 p-4 sm:p-6">
+          <div className="mx-auto max-w-4xl space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3">
+              <div className="text-xs text-slate-600">
+                Documento gerado: <strong className="font-mono text-slate-950">{createdPv.code}</strong>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() =>
-                    void downloadAuthorizedFile(
-                      `/api/simulations/${simulationId}/excel`,
-                      `proposta-2027-${simulationId}.xlsx`
-                    )
+                    void downloadAuthorizedFile(`/api/orders/${createdPv.id}/pdf`, `${createdPv.code}.pdf`)
                   }
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
                 >
-                  <FileSpreadsheet className="h-3.5 w-3.5 text-teal-700" />
-                  Excel
+                  <Download className="h-3.5 w-3.5" />
+                  Baixar PDF do PV
                 </button>
-              )}
-
-              <button
-                type="button"
-                onClick={async () => {
-                  const p = await ensureProposal(false);
-                  if (p) {
-                    const url = `${window.location.origin}/proposta/${p.publicToken}`;
-                    navigator.clipboard?.writeText(url);
-                    setLinkCopied(true);
-                    setTimeout(() => setLinkCopied(false), 2000);
-                  }
-                }}
-                disabled={generatingProp || (pendingItemsCount > 0 && !allowPartial)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                {linkCopied ? <Check className="h-3.5 w-3.5 text-teal-700" /> : <Link2 className="h-3.5 w-3.5" />}
-                {linkCopied ? 'Link copiado' : 'Copiar link'}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  const text =
-                    `Proposta ${generatedProp ? `${generatedProp.code} v${generatedProp.version}` : '2027'}\n` +
-                    `Cliente: ${input.buyerName || 'A confirmar'}${input.buyerUf ? ` (${input.buyerUf})` : ''}\n` +
-                    `Total a partir de 01/01/2027: ${formatBRL(result.totals.total2027)}\n` +
-                    `ICMS ${formatBRL(result.buyerCredits.taxes2027.icms)} · CBS ${formatBRL(result.buyerCredits.taxes2027.cbs)} · IBS ${formatBRL(result.buyerCredits.taxes2027.ibs)} · IPI ${formatBRL(result.buyerCredits.taxes2027.ipi)}`;
-                  navigator.clipboard?.writeText(text);
-                  setSummaryCopied(true);
-                  setTimeout(() => setSummaryCopied(false), 2000);
-                }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                {summaryCopied ? <Check className="h-3.5 w-3.5 text-teal-700" /> : <Copy className="h-3.5 w-3.5" />}
-                {summaryCopied ? 'Copiado' : 'Resumo'}
-              </button>
+                {createdPv.publicToken && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(`${window.location.origin}/pv/${createdPv.publicToken}`);
+                      setPvLinkCopied(true);
+                      setTimeout(() => setPvLinkCopied(false), 2000);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    {pvLinkCopied ? <Check className="h-3.5 w-3.5 text-teal-700" /> : <Link2 className="h-3.5 w-3.5" />}
+                    {pvLinkCopied ? 'Link do PV copiado' : 'Copiar link do PV'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onGoToProposals}
+                  className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Ver todos os PVs
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPvDocumentModal(false)}
+                  className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 hover:bg-slate-50 hover:text-slate-900"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
 
-            <div className="flex items-center gap-3 text-xs">
-              <button
-                type="button"
-                onClick={() => setViewMode('editar')}
-                className="font-medium text-slate-600 hover:text-slate-900"
-              >
-                Editar itens ou condições
-              </button>
-              <button
-                type="button"
-                onClick={onGoToProposals}
-                className="font-medium text-teal-800 hover:underline"
-              >
-                Histórico
-              </button>
-            </div>
+            <CommercialDocumentSheet
+              docType="PV"
+              code={createdPv.snapshot.code}
+              statusLabel={createdPv.snapshot.status}
+              issuedAt={createdPv.snapshot.issuedAt}
+              ruleVersion={createdPv.snapshot.ruleVersion}
+              baseDate={createdPv.snapshot.baseDate}
+              originProposal={{
+                code: createdPv.snapshot.proposalCode,
+                version: createdPv.snapshot.proposalVersion,
+              }}
+              buyerOrderRef={createdPv.snapshot.buyerOrderRef}
+              seller={createdPv.snapshot.seller}
+              buyer={createdPv.snapshot.buyer}
+              conditions={{
+                deliveryDays: createdPv.snapshot.commercialConditions.deliveryDays,
+                paymentTerms: createdPv.snapshot.commercialConditions.paymentTerms,
+                notes: createdPv.snapshot.commercialConditions.notes,
+              }}
+              items={createdPv.snapshot.items}
+              total2027={createdPv.snapshot.total2027}
+              total2026={createdPv.snapshot.taxesSummary?.totalPurchase2026}
+              show2026Comparison={Boolean(createdPv.snapshot.show2026ComparisonInPdf)}
+              taxesSummary={createdPv.snapshot.taxesSummary}
+              premisesSummary={createdPv.snapshot.premisesSummary}
+              footerText={`Identificador PV: ${createdPv.snapshot.code} (${createdPv.snapshot.orderId}) · Origem: ${createdPv.snapshot.proposalCode}-v${createdPv.snapshot.proposalVersion} — ${createdPv.snapshot.notices?.pdfFooter || ''}`}
+            />
           </div>
         </div>
       )}

@@ -872,97 +872,495 @@ async function runOcrWithGemini(
   }
 }
 
-export async function parsePdfBuffer(buffer: Buffer, filename: string): Promise<ParseDocumentResult> {
-  let extractedText = '';
+const PDF_UNITS =
+  '(?:UN|UND|UNID|PC|PÇ|PCS|KG|GR|G|CJ|CONJ|CX|MT|M|M2|M3|M²|M³|CM|MM|L|LT|ML|PAR|KIT|JG|RL|FD|TON|PCT|SC|BD|GL|HR|SV|BL|FR|TB)\\.?';
+
+const BR_UFS =
+  'AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO';
+
+function parseBrNumber(raw: string): number | null {
+  if (!raw) return null;
+  let s = raw.replace(/[R$\s%]/g, '').trim();
+  if (!s) return null;
+  if (s.includes(',') && s.includes('.')) {
+    if (s.lastIndexOf(',') > s.lastIndexOf('.')) {
+      s = s.replace(/\./g, '').replace(',', '.');
+    } else {
+      s = s.replace(/,/g, '');
+    }
+  } else if (s.includes(',')) {
+    s = s.replace(',', '.');
+  } else if (/^\d{1,3}(?:\.\d{3})+$/.test(s)) {
+    s = s.replace(/\./g, '');
+  }
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+function isIgnoredSummaryLine(line: string): boolean {
+  return /^(?:total|subtotal|valor\s+total|frete|seguro|desconto|outras\s+despesas|base\s+de\s+c[aá]lculo|imposto\b|ipi\b|pis\b|cofins\b|icms\b|cbs\b|ibs\b|cr[eé]ditos?\b|custo\s+estimado|c[oó]digo\s|descri[cç][aã]o\s|#\s+item|parcela\b|duplicata\b|vencimento\b|fatura\b|pagamento\b|condi[cç][õo]es\b|observa[cç][õo]es\b|dados\s+adicionais|validade\b|prazo\b)/i.test(
+    line.trim()
+  );
+}
+
+function cleanPdfDescription(text: string): string {
+  return text
+    .replace(/\bC[oó]digo\s+externo\s*:.*$/i, '')
+    .replace(/\bC[oó]d\.?\s*Ext\.?\s*:.*$/i, '')
+    .replace(/\bRefer[eê]ncia\s*:.*$/i, '')
+    .replace(/\s+/g, ' ')
+    .replace(/^[-–—·:\s]+|[-–—·:\s]+$/g, '')
+    .trim();
+}
+
+function isPdfMetadataNoiseLine(text: string): boolean {
+  const t = text.trim();
+  if (!t || t.length < 3) return true;
+  if (/^[\d.,%\sR$/#\-–—]+$/.test(t)) return true;
+  if (/^(?:c[oó]digo(?:\s+externo)?|c[oó]d\.?\s*ext\.?|ncm|cfop|cst|csosn|entrega|prazo|observa[cç][õo]es?|icms(?:\s+diferido)?|ipi|pis|cofins|base\s+de\s+c[aá]lculo|valor\s+total|subtotal|totais?)\b/i.test(t)) {
+    return true;
+  }
+  return !/[A-Za-zÀ-ÿ]{3,}/.test(t);
+}
+
+function sanitizeExtractedPartyName(raw: string): string {
+  return raw
+    .replace(/\s+(?:CNPJ|CPF|I\.?E\.?|Inscri[cç][aã]o\s+Estadual|UF|Fone|Tel(?:efone)?|E-?mail|CEP|End(?:ere[cç]o)?)\s*:?.*$/i, '')
+    .replace(/\s*\(\s*\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}.*$/i, '')
+    .replace(/^[:\s\-–—]+|[:\s\-–—]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export async function parsePdfBuffer(
+  buffer: Buffer,
+  filename: string,
+  companyCnpj?: string
+): Promise<ParseDocumentResult> {
+  const rows: string[] = [];
+  const rowTokensList: Array<Array<{ x: number; str: string }>> = [];
   try {
     const pdfjsLib = await import('pdfjs-dist/legacy/build/pdf.mjs');
     const uint8 = new Uint8Array(buffer);
     const loadingTask = pdfjsLib.getDocument({ data: uint8, verbosity: 0 });
     const pdfDoc = await loadingTask.promise;
-    const pages: string[] = [];
     for (let p = 1; p <= Math.min(pdfDoc.numPages, 15); p++) {
       const page = await pdfDoc.getPage(p);
       const content = await page.getTextContent();
-      const strings = content.items.map((it: any) => it.str || '');
-      pages.push(strings.join(' '));
+      const rawItems: Array<{ x: number; y: number; str: string }> = [];
+      for (const it of content.items as any[]) {
+        const str = String(it.str || '').trim();
+        if (!str) continue;
+        rawItems.push({
+          x: Number(it.transform?.[4] ?? 0),
+          y: Number(it.transform?.[5] ?? 0),
+          str,
+        });
+      }
+      rawItems.sort((a, b) => b.y - a.y || a.x - b.x);
+      const clusters: Array<{ anchorY: number; tokens: Array<{ x: number; str: string }> }> = [];
+      for (const item of rawItems) {
+        const last = clusters[clusters.length - 1];
+        if (last && Math.abs(last.anchorY - item.y) <= 4.2) {
+          last.tokens.push({ x: item.x, str: item.str });
+        } else {
+          clusters.push({ anchorY: item.y, tokens: [{ x: item.x, str: item.str }] });
+        }
+      }
+      for (const cluster of clusters) {
+        cluster.tokens.sort((a, b) => a.x - b.x);
+        const line = cluster.tokens.map((c) => c.str).join(' ').replace(/\s+/g, ' ').trim();
+        if (line) {
+          rows.push(line);
+          rowTokensList.push(cluster.tokens);
+        }
+      }
     }
-    extractedText = pages.join('\n').trim();
   } catch {
-    extractedText = '';
+    rows.length = 0;
+    rowTokensList.length = 0;
   }
+
+  const extractedText = rows.join('\n').trim();
 
   // If scanned PDF (very little selectable text), route to OCR
   if (extractedText.replace(/\s+/g, '').length < 40) {
     return runOcrWithGemini(buffer, 'application/pdf', filename);
   }
 
-  // Extract structured fields from PDF text (ignoring ICMS diferido / ST / desonerado)
-  const cnpjMatches = extractedText.match(/\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}/g) || [];
-  const ufMatch = extractedText.match(/\bUF[:\s]+([A-Z]{2})\b/i);
-  const icmsPctMatch = extractedText.match(
-    /\bICMS\b(?![^\n\r]{0,25}(?:diferido|st|desonerado|retido))[:\s]+(\d{1,2}[.,]\d{1,2})\s*%/i
-  );
-  const ipiPctMatch = extractedText.match(/\bIPI\b[:\s]+(\d{1,2}[.,]\d{1,2})\s*%/i);
-  const pisPctMatch = extractedText.match(/\bPIS\b[:\s]+(\d{1,2}[.,]\d{1,2})\s*%/i);
-  const cofinsPctMatch = extractedText.match(/\bCOFINS\b[:\s]+(\d{1,2}[.,]\d{1,2})\s*%/i);
+  // Extract buyer/seller metadata from header rows (column-aware across common Brazilian ERP layouts)
+  const cleanCompanyCnpj = (companyCnpj || '').replace(/\D/g, '');
+  const cnpjEntries: Array<{ formatted: string; digits: string; rowIdx: number }> = [];
+  for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+    const matches = rows[rIdx].match(/\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}/g) || [];
+    for (const m of matches) {
+      const digits = m.replace(/\D/g, '');
+      if (!cnpjEntries.some((e) => e.digits === digits)) {
+        cnpjEntries.push({ formatted: m, digits, rowIdx: rIdx });
+      }
+    }
+  }
+  const cnpjMatches = cnpjEntries.map((e) => e.formatted);
 
-  // Extract Base de cálculo + Valor rows (e.g. "ICMS 12.935,01 1.552,20", never "ICMS diferido 2.198,95 646,75")
-  const icmsTableMatch = extractedText.match(
-    /\bICMS\b(?!\s*(?:diferido|st|desonerado|retido))[:|\-\s]+(?:R\$\s*)?(\d{1,3}(?:\.\d{3})*,\d{2})[\s|]+(?:R\$\s*)?(\d{1,3}(?:\.\d{3})*,\d{2})/i
-  );
-  const ipiTableMatch = extractedText.match(
-    /\bIPI\b[:|\-\s]+(?:R\$\s*)?(\d{1,3}(?:\.\d{3})*,\d{2})[\s|]+(?:R\$\s*)?(\d{1,3}(?:\.\d{3})*,\d{2})/i
-  );
-  const pisTableMatch = extractedText.match(
-    /\bPIS\b[:|\-\s]+(?:R\$\s*)?(\d{1,3}(?:\.\d{3})*,\d{2})[\s|]+(?:R\$\s*)?(\d{1,3}(?:\.\d{3})*,\d{2})/i
-  );
-  const cofinsTableMatch = extractedText.match(
-    /\bCOFINS\b[:|\-\s]+(?:R\$\s*)?(\d{1,3}(?:\.\d{3})*,\d{2})[\s|]+(?:R\$\s*)?(\d{1,3}(?:\.\d{3})*,\d{2})/i
-  );
+  const headerScanLimit = Math.min(rows.length, 60);
+  const buyerHeaderLabelsRe =
+    /(?:DESTINAT[ÁA]RIO\s*\/\s*CLIENTE|DADOS\s+DO\s+(?:CLIENTE|DESTINAT[ÁA]RIO|COMPRADOR)|DESTINAT[ÁA]RIO|CLIENTE|COMPRADOR|SACADO|TOMADOR|PROPOSTA\s+PARA|OR[ÇC]AMENTO\s+PARA|RAZ[ÃA]O\s+SOCIAL\s+DO\s+CLIENTE|A\/C)\s*:?\s*(.*)/i;
 
-  const detectedIcmsBase = icmsTableMatch ? numOrNull(icmsTableMatch[1]) : null;
-  const detectedIcmsValue = icmsTableMatch ? numOrNull(icmsTableMatch[2]) : null;
+  let buyerName = '';
+  let buyerRowIdx = -1;
+
+  for (let i = 0; i < headerScanLimit; i++) {
+    const row = rows[i];
+    const rowTokens = rowTokensList[i] || [];
+
+    // Stop scanning party headers once the product table begins
+    if (/^(?:item|c[oó]d(?:igo)?)\s+.*(?:descri[cç][aã]o|produto|ncm|qtd|qtde)/i.test(row)) {
+      break;
+    }
+
+    // Pattern 1: "À" or "A:" standalone or as a column token (Bling / 3P Projetos / ERP quotes)
+    const aToken = rowTokens.find((t) => /^[ÀA]:?$/.test(t.str.trim()));
+    const startsWithNonPartyA = /^A\s+(?:prazo|vista|combinar|partir|seguir|\d)/i.test(row);
+    if ((/^[ÀA]:?$/.test(row) || aToken) && !startsWithNonPartyA) {
+      if (aToken && !/^[ÀA]:?$/.test(row)) {
+        const sameRowRight = rowTokens
+          .filter((t) => t.x > aToken.x + 2)
+          .map((t) => t.str)
+          .join(' ')
+          .trim();
+        const cleanedSame = sanitizeExtractedPartyName(sameRowRight);
+        if (
+          cleanedSame &&
+          !/^(?:empresa|cliente|destinat[áa]rio|emitente|prazo|vista|combinar|partir|seguir)$/i.test(cleanedSame) &&
+          !/^(?:prazo|vista|combinar|partir|seguir)\b/i.test(cleanedSame) &&
+          /[A-Za-zÀ-ÿ]{3,}/.test(cleanedSame)
+        ) {
+          buyerName = cleanedSame;
+          buyerRowIdx = i;
+          break;
+        }
+      }
+      if (rows[i + 1]) {
+        const nextTokens = rowTokensList[i + 1] || [];
+        const candRaw =
+          aToken && aToken.x > 160 && nextTokens.length > 0
+            ? nextTokens
+                .filter((t) => t.x >= aToken.x - 30)
+                .map((t) => t.str)
+                .join(' ')
+            : rows[i + 1];
+        const cleanedNext = sanitizeExtractedPartyName(candRaw);
+        if (
+          cleanedNext &&
+          /[A-Za-zÀ-ÿ]{3,}/.test(cleanedNext) &&
+          !/^(?:CNPJ|CPF|Endere[cç]o|Data|Proposta|prazo|vista|combinar)/i.test(cleanedNext)
+        ) {
+          buyerName = cleanedNext;
+          buyerRowIdx = i + 1;
+          break;
+        }
+      }
+    }
+
+    // Pattern 2: "À EMPRESA..." directly on the same line
+    const directARe = row.match(/^[ÀA]\s+([A-ZÀ-Ÿ0-9][A-Za-zÀ-ÿ0-9\s.&,\-/]{3,90})$/);
+    if (directARe && !/^a\s+(?:partir|vista|prazo|combinar|seguir)\b/i.test(row)) {
+      const cleaned = sanitizeExtractedPartyName(directARe[1]);
+      if (cleaned && /[A-Za-zÀ-ÿ]{3,}/.test(cleaned)) {
+        buyerName = cleaned;
+        buyerRowIdx = i;
+        break;
+      }
+    }
+
+    // Pattern 3: Explicit buyer labels (Cliente:, Destinatário:, Dados do Cliente, etc.)
+    const labelMatch = row.match(buyerHeaderLabelsRe);
+    if (labelMatch) {
+      // Avoid matching "FORNECEDOR / EMITENTE" lines
+      if (/fornecedor|emitente/i.test(row) && !/destinat[áa]rio|cliente/i.test(row)) {
+        continue;
+      }
+      const labelToken = rowTokens.find((t) =>
+        /(?:DESTINAT[ÁA]RIO|CLIENTE|COMPRADOR|SACADO|TOMADOR)/i.test(t.str)
+      );
+      let candidate = sanitizeExtractedPartyName(labelMatch[1] || '');
+      // Strip nested sublabels like "Razão Social:" or "Nome:"
+      candidate = candidate.replace(/^(?:Nome\s*\/?\s*)?Raz[ãa]o\s+Social\s*:?\s*/i, '').replace(/^Nome\s*:?\s*/i, '').trim();
+
+      if (candidate && /[A-Za-zÀ-ÿ]{3,}/.test(candidate) && !/^(?:não\s+informado|a\s+confirmar|cnpj|cpf|endereço)$/i.test(candidate)) {
+        buyerName = candidate;
+        buyerRowIdx = i;
+        break;
+      }
+
+      // Label had no value on same row -> look ahead 1..3 rows (respecting 2-column x coordinate)
+      for (let ahead = 1; ahead <= 3 && i + ahead < rows.length; ahead++) {
+        const nextTokens = rowTokensList[i + ahead] || [];
+        const rawNext =
+          labelToken && labelToken.x > 160 && nextTokens.length > 0
+            ? nextTokens
+                .filter((t) => t.x >= labelToken.x - 30)
+                .map((t) => t.str)
+                .join(' ')
+            : rows[i + ahead];
+        const cleanedNext = sanitizeExtractedPartyName(
+          rawNext.replace(/^(?:Nome\s*\/?\s*)?(?:Raz[ãa]o\s+Social|Nome|Fantasia)\s*:?\s*/i, '')
+        );
+        if (
+          cleanedNext &&
+          /[A-Za-zÀ-ÿ]{3,}/.test(cleanedNext) &&
+          !/^(?:CNPJ|CPF|IE|Inscri[cç][aã]o|Endere[cç]o|CEP|Fone|Tel|E-?mail|Destino|UF|Proposta|Or[cç]amento)\b/i.test(cleanedNext)
+        ) {
+          buyerName = cleanedNext;
+          buyerRowIdx = i + ahead;
+          break;
+        }
+      }
+      if (buyerName) break;
+    }
+  }
+
+  // Resolve sellerCnpj vs buyerCnpj using companyCnpj & buyerRowIdx proximity
+  const sellerEntry =
+    (cleanCompanyCnpj ? cnpjEntries.find((e) => e.digits === cleanCompanyCnpj) : undefined) ||
+    cnpjEntries[0];
+  const sellerCnpj = sellerEntry?.formatted || '';
+
+  const buyerCnpjFromNear =
+    buyerRowIdx >= 0
+      ? cnpjEntries.find(
+          (e) =>
+            e.digits !== cleanCompanyCnpj &&
+            e.digits !== sellerEntry?.digits &&
+            e.rowIdx >= Math.max(0, buyerRowIdx - 1) &&
+            e.rowIdx <= buyerRowIdx + 8
+        )
+      : undefined;
+  const buyerEntry =
+    buyerCnpjFromNear ||
+    cnpjEntries.find((e) => e.digits !== cleanCompanyCnpj && e.digits !== sellerEntry?.digits);
+  const buyerCnpj = buyerEntry?.formatted || '';
+
+  // Pattern 4 Fallback: If buyerName is still empty, infer from the line immediately preceding/containing buyerCnpj
+  if (!buyerName && buyerEntry) {
+    const cRow = rows[buyerEntry.rowIdx] || '';
+    const beforeCnpj = sanitizeExtractedPartyName(cRow.split(/\bCNPJ\b|\d{2}\.\d{3}\.\d{3}/i)[0] || '');
+    if (
+      beforeCnpj.length >= 4 &&
+      /[A-Za-zÀ-ÿ]{3,}/.test(beforeCnpj) &&
+      !/^(?:fornecedor|emitente|empresa|documento|proposta)/i.test(beforeCnpj)
+    ) {
+      buyerName = beforeCnpj;
+      buyerRowIdx = buyerEntry.rowIdx;
+    } else if (buyerEntry.rowIdx > 0) {
+      const prevRow = sanitizeExtractedPartyName(rows[buyerEntry.rowIdx - 1]);
+      if (
+        prevRow.length >= 4 &&
+        /[A-Za-zÀ-ÿ]{3,}/.test(prevRow) &&
+        !/^(?:fornecedor|emitente|cliente|destinat[áa]rio|dados|cnpj|cpf|cep|end|fone|tel|e-?mail|proposta)/i.test(prevRow)
+      ) {
+        buyerName = prevRow;
+        buyerRowIdx = buyerEntry.rowIdx - 1;
+      }
+    }
+  }
+
+  const buyerBlockText =
+    buyerRowIdx >= 0
+      ? rows.slice(Math.max(0, buyerRowIdx - 1), Math.min(rows.length, buyerRowIdx + 8)).join('\n')
+      : extractedText;
+
+  const destinoUfMatch = extractedText.match(new RegExp(`\\bDestino[:\\s]+(?:[A-Za-zÀ-ÿ .-]+\\/)?(${BR_UFS})\\b`, 'i'));
+  const buyerCityUfMatch = buyerBlockText.match(
+    new RegExp(`([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ .]{1,38})\\s*[-–/]\\s*(${BR_UFS})\\b`)
+  );
+  const buyerUfLabelMatch = buyerBlockText.match(new RegExp(`\\bUF[:\\s]+(${BR_UFS})\\b`, 'i'));
+  const ufLabelMatch = extractedText.match(new RegExp(`\\bUF[:\\s]+(${BR_UFS})\\b`, 'i'));
+  const cityUfMatch = extractedText.match(
+    new RegExp(`([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ .]{1,38})\\s*[-–/]\\s*(${BR_UFS})\\b`)
+  );
+  const detectedBuyerUf = (
+    destinoUfMatch?.[1] ||
+    buyerCityUfMatch?.[2] ||
+    buyerUfLabelMatch?.[1] ||
+    cityUfMatch?.[2] ||
+    ufLabelMatch?.[1] ||
+    ''
+  ).toUpperCase();
+  const rawCityCandidate = (buyerCityUfMatch?.[1] || '').replace(/^(?:CEP[:\s\d.-]+|Cidade[:\s]+|Munic[ií]pio[:\s]+|Endere[cç]o[:\s]+|.*,\s*)/i, '').trim();
+  const detectedBuyerMunicipio =
+    rawCityCandidate.length >= 2 &&
+    rawCityCandidate.length <= 40 &&
+    !/^(?:cnpj|cpf|destino|uf|fone|tel|cep|cliente|fornecedor)/i.test(rawCityCandidate)
+      ? rawCityCandidate
+      : '';
+
+  // Extract document-wide summary taxes (strictly ignoring ICMS diferido / ST / desonerado / retido)
+  let summaryIcmsBase: number | null = null;
+  let summaryIcmsValue: number | null = null;
+  let summaryIcmsNominalPct: number | null = null;
+  const summaryHasDeferral = /icms\s+diferido/i.test(extractedText);
+  let summaryIpiRate: number | null = null;
+  let summaryPisRate: number | null = null;
+  let summaryCofinsRate: number | null = null;
+
+  for (const row of rows) {
+    if (/\bICMS\b/i.test(row) && !/\bICMS\s+(?:diferido|st|desonerado|retido|fcp)\b/i.test(row)) {
+      const baseVal = row.match(/\bICMS\b\s+(?:R\$\s*)?(\d[\d.]*,\d{2})\s+(?:R\$\s*)?(\d[\d.]*,\d{2})/i);
+      if (baseVal) {
+        const b = parseBrNumber(baseVal[1]);
+        const v = parseBrNumber(baseVal[2]);
+        if (b && v !== null) {
+          summaryIcmsBase = b;
+          summaryIcmsValue = v;
+        }
+      }
+      const pct = row.match(/\bICMS\b[:\s]+(\d{1,2}[.,]\d{1,2})\s*%/i);
+      if (pct && summaryIcmsNominalPct === null) {
+        summaryIcmsNominalPct = parseBrNumber(pct[1]);
+      }
+    }
+    if (/\bIPI\b/i.test(row)) {
+      const baseVal = row.match(/\bIPI\b\s+(?:R\$\s*)?(\d[\d.]*,\d{2})\s+(?:R\$\s*)?(\d[\d.]*,\d{2})/i);
+      const pct = row.match(/\bIPI\b[:\s]+(\d{1,2}[.,]\d{1,2})\s*%/i);
+      if (baseVal) {
+        const r = calcRateFromBaseAndValue(parseBrNumber(baseVal[1]), parseBrNumber(baseVal[2]));
+        if (r !== null) summaryIpiRate = r;
+      } else if (pct && summaryIpiRate === null) {
+        summaryIpiRate = parseBrNumber(pct[1]);
+      }
+    }
+    if (/\bPIS\b/i.test(row)) {
+      const baseVal = row.match(/\bPIS\b\s+(?:R\$\s*)?(\d[\d.]*,\d{2})\s+(?:R\$\s*)?(\d[\d.]*,\d{2})/i);
+      const pct = row.match(/\bPIS\b[:\s]+(\d{1,2}[.,]\d{1,2})\s*%/i);
+      if (baseVal) {
+        const r = calcRateFromBaseAndValue(parseBrNumber(baseVal[1]), parseBrNumber(baseVal[2]));
+        if (r !== null) summaryPisRate = r;
+      } else if (pct && summaryPisRate === null) {
+        summaryPisRate = parseBrNumber(pct[1]);
+      }
+    }
+    if (/\bCOFINS\b/i.test(row)) {
+      const baseVal = row.match(/\bCOFINS\b\s+(?:R\$\s*)?(\d[\d.]*,\d{2})\s+(?:R\$\s*)?(\d[\d.]*,\d{2})/i);
+      const pct = row.match(/\bCOFINS\b[:\s]+(\d{1,2}[.,]\d{1,2})\s*%/i);
+      if (baseVal) {
+        const r = calcRateFromBaseAndValue(parseBrNumber(baseVal[1]), parseBrNumber(baseVal[2]));
+        if (r !== null) summaryCofinsRate = r;
+      } else if (pct && summaryCofinsRate === null) {
+        summaryCofinsRate = parseBrNumber(pct[1]);
+      }
+    }
+  }
+
   const detectedIcmsRate =
-    calcRateFromBaseAndValue(detectedIcmsBase, detectedIcmsValue) ??
-    (icmsPctMatch ? numOrNull(icmsPctMatch[1]) : null);
-  const detectedIpiRate =
-    (ipiPctMatch ? numOrNull(ipiPctMatch[1]) : null) ??
-    (ipiTableMatch ? calcRateFromBaseAndValue(numOrNull(ipiTableMatch[1]), numOrNull(ipiTableMatch[2])) : null);
-  const detectedPisRate =
-    (pisPctMatch ? numOrNull(pisPctMatch[1]) : null) ??
-    (pisTableMatch ? calcRateFromBaseAndValue(numOrNull(pisTableMatch[1]), numOrNull(pisTableMatch[2])) : null);
-  const detectedCofinsRate =
-    (cofinsPctMatch ? numOrNull(cofinsPctMatch[1]) : null) ??
-    (cofinsTableMatch ? calcRateFromBaseAndValue(numOrNull(cofinsTableMatch[1]), numOrNull(cofinsTableMatch[2])) : null);
+    calcRateFromBaseAndValue(summaryIcmsBase, summaryIcmsValue) ??
+    (!summaryHasDeferral ? summaryIcmsNominalPct : null);
 
-  // Extract line items matching common patterns: CODE DESCRIPTION NCM CFOP UN QTY UNIT_PRICE
-  const lines = extractedText.split(/\n+/);
   const items: SimulationItemInput[] = [];
 
-  // Pattern for NCM + CFOP + numeric values
-  const itemRegex = /([A-Z0-9_-]{2,20})\s+(.{4,60}?)\s+(\d{8})\s+(\d{4})\s+([A-Z]{1,4})\s+(\d+(?:[.,]\d+)?)\s+(\d+(?:[.,]\d{2,4}))/g;
-  let m: RegExpExecArray | null;
-  while ((m = itemRegex.exec(extractedText)) !== null) {
-    const qty = numOrNull(m[6]) ?? 1;
-    const price = numOrNull(m[7]) ?? 0;
+  // Extractor 1: Brazilian ERP Quote/Order rows (e.g. "1 CHI-CTEC-P001-3 39269090 5101 45 dias 20.000,0000 PC 9,00 0,00 180.000,00")
+  const erpRowRe = new RegExp(
+    `^(?:(\\d+)\\s+)?([A-Z0-9._/-]{2,28})\\s+(\\d{8}|\\d{4}\\.\\d{2}\\.\\d{2})\\s+(\\d{4})\\s+(?:(?:\\d+\\s*(?:dias?(?:\\s+[uú]teis)?|d)|imediata|imediato|a\\s+combinar|\\d{2}\\/\\d{2}(?:\\/\\d{2,4})?)\\s+)?(\\d[\\d.]*(?:,\\d+)?)\\s+(${PDF_UNITS})\\s+(?:R\\$\\s*)?(\\d[\\d.]*,\\d{2,6})(?:\\s+(?:R\\$\\s*)?\\d[\\d.]*,\\d{2,6})?(?:\\s+(?:R\\$\\s*)?(\\d[\\d.]*,\\d{2,6}))?`,
+    'i'
+  );
+
+  for (let i = 0; i < rows.length; i++) {
+    const m = rows[i].match(erpRowRe);
+    if (!m) continue;
+    const code = m[2].trim();
+    const ncm = m[3].replace(/\./g, '');
+    const cfop = m[4];
+    const qty = parseBrNumber(m[5]) ?? 1;
+    const unit = m[6].replace(/\.$/, '').toUpperCase();
+    const unitPrice = parseBrNumber(m[7]) ?? 0;
+    const parsedLineTotal = m[8] ? parseBrNumber(m[8]) : null;
+    const itemTotal = parsedLineTotal && parsedLineTotal > 0 ? parsedLineTotal : Number((qty * unitPrice).toFixed(2));
+    if (qty <= 0 || unitPrice <= 0) continue;
+
+    // Look ahead up to 8 rows for description and per-item taxes
+    let desc = '';
+    let itIcmsVal: number | null = null;
+    let itIcmsPct: number | null = null;
+    let itHasDeferral = summaryHasDeferral;
+    let itIpiPct: number | null = null;
+    let itPisPct: number | null = null;
+    let itCofinsPct: number | null = null;
+
+    for (let j = i + 1; j < Math.min(rows.length, i + 9); j++) {
+      const sub = rows[j];
+      if (erpRowRe.test(sub) || /^totais\b|^valor total dos produtos\b/i.test(sub)) break;
+
+      if (/\bICMS\s+diferido\b/i.test(sub)) {
+        itHasDeferral = true;
+      }
+      const icmsSub = sub.match(/\bICMS\b(?!\s+(?:diferido|st|desonerado|retido|fcp))\s+(\d{1,2}[.,]\d{1,2})\s*%\s+(?:R\$\s*)?(\d[\d.]*,\d{2})/i);
+      if (icmsSub) {
+        itIcmsPct = parseBrNumber(icmsSub[1]);
+        itIcmsVal = parseBrNumber(icmsSub[2]);
+      }
+      const ipiSub = sub.match(/\bIPI\b[:\s]+(\d{1,2}[.,]\d{1,2})\s*%/i);
+      if (ipiSub) {
+        itIpiPct = parseBrNumber(ipiSub[1]);
+      }
+      const pisSub = sub.match(/\bPIS\b[:\s]+(\d{1,2}[.,]\d{1,2})\s*%/i);
+      if (pisSub) {
+        itPisPct = parseBrNumber(pisSub[1]);
+      }
+      const cofinsSub = sub.match(/\bCOFINS\b[:\s]+(\d{1,2}[.,]\d{1,2})\s*%/i);
+      if (cofinsSub) {
+        itCofinsPct = parseBrNumber(cofinsSub[1]);
+      }
+
+      // Extract description even if taxes or external code appear on the same line
+      const strippedSub = cleanPdfDescription(
+        sub.replace(/\b(?:IPI|PIS|COFINS|ICMS(?:\s+diferido)?)\b.*$/i, '')
+      );
+      if (!desc && strippedSub && !isPdfMetadataNoiseLine(strippedSub) && strippedSub.toUpperCase() !== code.toUpperCase()) {
+        desc = strippedSub;
+      }
+    }
+
+    // Fallback: look immediately above the item row if description precedes the numeric row
+    if (!desc && i > 0) {
+      for (let back = 1; back <= 2 && i - back >= 0; back++) {
+        const prevRow = rows[i - back];
+        if (
+          erpRowRe.test(prevRow) ||
+          isIgnoredSummaryLine(prevRow) ||
+          /^(?:item|c[oó]d(?:igo)?)\s+.*(?:descri[cç][aã]o|ncm|qtd|qtde)/i.test(prevRow)
+        ) {
+          break;
+        }
+        const cleanedPrev = cleanPdfDescription(prevRow);
+        if (cleanedPrev && !isPdfMetadataNoiseLine(cleanedPrev) && cleanedPrev.toUpperCase() !== code.toUpperCase()) {
+          desc = cleanedPrev;
+          break;
+        }
+      }
+    }
+
+    const itIcmsFromVal = calcRateFromBaseAndValue(itemTotal, itIcmsVal);
+    const resolvedIcms =
+      itIcmsFromVal ??
+      (itHasDeferral && detectedIcmsRate !== null ? detectedIcmsRate : itIcmsPct ?? detectedIcmsRate);
 
     items.push({
       id: crypto.randomUUID(),
-      code: m[1].trim(),
-      description: m[2].trim(),
-      ncm: m[3],
-      cfop: m[4],
+      code,
+      description: desc || code,
+      ncm,
+      cfop,
       cst: '00',
-      unit: m[5],
+      unit,
       quantity: qty,
-      unitPrice2026: price,
-      priceDecimals: 2,
-      icmsBase: detectedIcmsBase,
-      icmsValue: detectedIcmsValue,
-      icmsEffectiveRate: detectedIcmsRate,
-      pisRate: detectedPisRate,
-      cofinsRate: detectedCofinsRate,
-      ipi2026Rate: detectedIpiRate ?? 0,
+      unitPrice2026: unitPrice,
+      priceDecimals: countDecimals(m[7]),
+      icmsBase: itemTotal,
+      icmsValue: itIcmsVal,
+      icmsEffectiveRate: resolvedIcms,
+      pisRate: itPisPct ?? summaryPisRate,
+      cofinsRate: itCofinsPct ?? summaryCofinsRate,
+      ipi2026Rate: itIpiPct ?? summaryIpiRate ?? 0,
       ipi2027Mode: 'manter',
       difalResponsible: 'nao_aplica',
       cbsRate: 11.2,
@@ -970,15 +1368,243 @@ export async function parsePdfBuffer(buffer: Buffer, filename: string): Promise<
       cbsIbsInIcmsBase: true,
       origins: {
         unitPrice2026: 'Encontrado no PDF',
-        icmsEffectiveRate: detectedIcmsRate !== null ? 'Encontrado no PDF' : 'Precisa conferir',
-        pisRate: detectedPisRate !== null ? 'Encontrado no PDF' : 'Não localizado',
-        cofinsRate: detectedCofinsRate !== null ? 'Encontrado no PDF' : 'Não localizado',
-        ipi2026Rate: detectedIpiRate !== null ? 'Encontrado no PDF' : 'Não localizado',
+        icmsEffectiveRate: resolvedIcms !== null ? 'Encontrado no PDF' : 'Precisa conferir',
+        pisRate: (itPisPct ?? summaryPisRate) !== null ? 'Encontrado no PDF' : 'Não localizado',
+        cofinsRate: (itCofinsPct ?? summaryCofinsRate) !== null ? 'Encontrado no PDF' : 'Não localizado',
+        ipi2026Rate: (itIpiPct ?? summaryIpiRate) !== null ? 'Encontrado no PDF' : 'Não localizado',
       },
     });
   }
 
-  // If structured NCM+CFOP lines weren't found and GEMINI_API_KEY is available, extract from already-parsed PDF text using fast flash-lite
+  // Extractor 2: DANFE rows (CODE DESC NCM(8) [CST(3-4)] CFOP(4) UN QTY UNIT_PRICE TOTAL ...)
+  if (items.length === 0) {
+    const danfeRe = new RegExp(
+      `^([A-Z0-9._/-]{1,24})\\s+(.{3,90}?)\\s+(\\d{8}|\\d{4}\\.\\d{2}\\.\\d{2})\\s+(?:\\d{3,4}\\s+)?(\\d{4})\\s+(${PDF_UNITS})\\s+(\\d[\\d.]*(?:,\\d+)?)\\s+(?:R\\$\\s*)?(\\d[\\d.]*,\\d{2,6})\\s+(?:R\\$\\s*)?(\\d[\\d.]*,\\d{2,6})(.*)$`,
+      'i'
+    );
+    for (const row of rows) {
+      const m = row.match(danfeRe);
+      if (!m) continue;
+      const qty = parseBrNumber(m[6]) ?? 1;
+      const price = parseBrNumber(m[7]) ?? 0;
+      const total = parseBrNumber(m[8]) ?? qty * price;
+      if (qty <= 0 || price <= 0) continue;
+
+      const tailNums = (m[9].match(/\d[\d.]*,\d{2}/g) || []).map((x) => parseBrNumber(x));
+      let rowIcms = detectedIcmsRate;
+      let rowIpi = summaryIpiRate ?? 0;
+      if (tailNums.length >= 2 && tailNums[0] && tailNums[1] !== null && tailNums[0] > 0) {
+        const calcIcms = calcRateFromBaseAndValue(tailNums[0], tailNums[1]);
+        if (calcIcms !== null && calcIcms <= 35) rowIcms = calcIcms;
+      }
+      if (tailNums.length >= 5 && tailNums[4] !== null && tailNums[4] <= 50) {
+        rowIpi = tailNums[4];
+      } else if (tailNums.length >= 3 && tailNums[2] !== null && total > 0) {
+        const calcIpi = calcRateFromBaseAndValue(total, tailNums[2]);
+        if (calcIpi !== null && calcIpi <= 50) rowIpi = calcIpi;
+      }
+
+      items.push({
+        id: crypto.randomUUID(),
+        code: m[1].trim(),
+        description: cleanPdfDescription(m[2]),
+        ncm: m[3].replace(/\./g, ''),
+        cfop: m[4],
+        cst: '00',
+        unit: m[5].replace(/\.$/, '').toUpperCase(),
+        quantity: qty,
+        unitPrice2026: price,
+        priceDecimals: countDecimals(m[7]),
+        icmsBase: total,
+        icmsEffectiveRate: rowIcms,
+        pisRate: summaryPisRate,
+        cofinsRate: summaryCofinsRate,
+        ipi2026Rate: rowIpi,
+        ipi2027Mode: 'manter',
+        difalResponsible: 'nao_aplica',
+        cbsRate: 11.2,
+        ibsRate: 0.1,
+        cbsIbsInIcmsBase: true,
+        origins: {
+          unitPrice2026: 'Encontrado no PDF',
+          icmsEffectiveRate: rowIcms !== null ? 'Encontrado no PDF' : 'Precisa conferir',
+          pisRate: summaryPisRate !== null ? 'Encontrado no PDF' : 'Não localizado',
+          cofinsRate: summaryCofinsRate !== null ? 'Encontrado no PDF' : 'Não localizado',
+          ipi2026Rate: rowIpi > 0 ? 'Encontrado no PDF' : 'Não localizado',
+        },
+      });
+    }
+  }
+
+  // Extractor 3: Commercial Quote / Proposal table rows (DESC UN QTY PRICE [TOTAL] or DESC QTY UN PRICE [TOTAL] or DESC QTY PRICE TOTAL)
+  if (items.length === 0) {
+    const quoteUnFirstRe = new RegExp(
+      `^(.{3,110}?)\\s+(${PDF_UNITS})\\s+(\\d[\\d.]*(?:,\\d+)?)\\s+(?:R\\$\\s*)?(\\d[\\d.]*,\\d{2,6})(?:\\s+(?:R\\$\\s*)?(\\d[\\d.]*,\\d{2,6}))?$`,
+      'i'
+    );
+    const quoteQtyFirstRe = new RegExp(
+      `^(.{3,110}?)\\s+(\\d[\\d.]*(?:,\\d+)?)\\s+(${PDF_UNITS})\\s+(?:R\\$\\s*)?(\\d[\\d.]*,\\d{2,6})(?:\\s+(?:R\\$\\s*)?(\\d[\\d.]*,\\d{2,6}))?$`,
+      'i'
+    );
+    const quoteNoUnitRe = new RegExp(
+      `^(.{3,110}?)\\s+(\\d[\\d.]*(?:,\\d+)?)\\s+(?:R\\$\\s*)?(\\d[\\d.]*,\\d{2,6})\\s+(?:R\\$\\s*)?(\\d[\\d.]*,\\d{2,6})$`,
+      'i'
+    );
+
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (isIgnoredSummaryLine(row)) continue;
+
+      let rawDesc = '';
+      let unit = 'UN';
+      let qty: number | null = null;
+      let price: number | null = null;
+      let priceRaw = '';
+
+      const m1 = row.match(quoteUnFirstRe);
+      const m2 = !m1 ? row.match(quoteQtyFirstRe) : null;
+      const m3 = !m1 && !m2 ? row.match(quoteNoUnitRe) : null;
+
+      if (m1) {
+        rawDesc = m1[1].trim();
+        unit = m1[2].replace(/\.$/, '').toUpperCase();
+        qty = parseBrNumber(m1[3]);
+        priceRaw = m1[4];
+        price = parseBrNumber(m1[4]);
+      } else if (m2) {
+        rawDesc = m2[1].trim();
+        qty = parseBrNumber(m2[2]);
+        unit = m2[3].replace(/\.$/, '').toUpperCase();
+        priceRaw = m2[4];
+        price = parseBrNumber(m2[4]);
+      } else if (m3) {
+        const qCand = parseBrNumber(m3[2]);
+        const pCand = parseBrNumber(m3[3]);
+        const tCand = parseBrNumber(m3[4]);
+        if (qCand && pCand && tCand && Math.abs(qCand * pCand - tCand) <= Math.max(1.5, tCand * 0.03)) {
+          rawDesc = m3[1].trim();
+          qty = qCand;
+          priceRaw = m3[3];
+          price = pCand;
+        }
+      }
+
+      if (!rawDesc || !qty || qty <= 0 || !price || price <= 0) continue;
+
+      const cleanedRaw = cleanPdfDescription(rawDesc);
+      const codeMatch = cleanedRaw.match(/^([A-Z0-9._/-]{2,22})\s+(.+)$/);
+      const code = codeMatch ? codeMatch[1] : `PDF-${items.length + 1}`;
+      const desc = cleanPdfDescription(codeMatch ? codeMatch[2] : cleanedRaw);
+      if (!desc) continue;
+
+      items.push({
+        id: crypto.randomUUID(),
+        code,
+        description: desc,
+        ncm: (row.match(/\b\d{8}\b/) || [''])[0],
+        cfop: (row.match(/\b[56]\d{3}\b/) || [''])[0],
+        cst: '00',
+        unit,
+        quantity: qty,
+        unitPrice2026: price,
+        priceDecimals: countDecimals(priceRaw),
+        icmsBase: Number((qty * price).toFixed(2)),
+        icmsEffectiveRate: detectedIcmsRate,
+        pisRate: summaryPisRate,
+        cofinsRate: summaryCofinsRate,
+        ipi2026Rate: summaryIpiRate ?? 0,
+        ipi2027Mode: 'manter',
+        difalResponsible: 'nao_aplica',
+        cbsRate: 11.2,
+        ibsRate: 0.1,
+        cbsIbsInIcmsBase: true,
+        origins: {
+          unitPrice2026: 'Encontrado no PDF',
+          icmsEffectiveRate: detectedIcmsRate !== null ? 'Encontrado no PDF' : 'Precisa conferir',
+          pisRate: summaryPisRate !== null ? 'Encontrado no PDF' : 'Não localizado',
+          cofinsRate: summaryCofinsRate !== null ? 'Encontrado no PDF' : 'Não localizado',
+          ipi2026Rate: summaryIpiRate !== null ? 'Encontrado no PDF' : 'Não localizado',
+        },
+      });
+    }
+  }
+
+  // Extractor 4: General line-item heuristic (qty * unitPrice ≈ total, tolerating optional discount/middle column and adjacent-row description)
+  if (items.length === 0) {
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (isIgnoredSummaryLine(row)) continue;
+      const numTokens = Array.from(row.matchAll(/(?:R\$\s*)?(\d{1,3}(?:\.\d{3})*(?:,\d{1,6})|\d+(?:,\d{1,6})?)/g));
+      if (numTokens.length < 3) continue;
+
+      let matched = false;
+      for (let k = 0; k <= numTokens.length - 3 && !matched; k++) {
+        const q = parseBrNumber(numTokens[k][1]);
+        const p = parseBrNumber(numTokens[k + 1][1]);
+        if (!q || !p || q <= 0 || p <= 0) continue;
+
+        for (const totalOffset of [2, 3]) {
+          if (k + totalOffset >= numTokens.length) continue;
+          const t = parseBrNumber(numTokens[k + totalOffset][1]);
+          if (!t || t <= 0) continue;
+          const discountVal = totalOffset === 3 ? (parseBrNumber(numTokens[k + 2][1]) ?? 0) : 0;
+          const matchesDirect = Math.abs(q * p - t) <= Math.max(1.5, t * 0.03);
+          const matchesWithDiscount =
+            totalOffset === 3 && Math.abs(q * p - discountVal - t) <= Math.max(1.5, t * 0.03);
+
+          if (matchesDirect || matchesWithDiscount) {
+            let leadText = cleanPdfDescription(row.slice(0, numTokens[k].index));
+            if ((leadText.length < 3 || /^[\d.,\s/#-]+$/.test(leadText)) && i > 0) {
+              for (let back = 1; back <= 2 && i - back >= 0; back++) {
+                const prev = rows[i - back];
+                if (!isIgnoredSummaryLine(prev) && /[A-Za-zÀ-ÿ]{3,}/.test(prev) && !/R\$\s*\d/.test(prev)) {
+                  leadText = cleanPdfDescription(prev);
+                  break;
+                }
+              }
+            }
+            if (leadText.length >= 3 && !/^[\d.,\s/#-]+$/.test(leadText)) {
+              const unitMatch = row.match(new RegExp(`\\b(${PDF_UNITS})\\b`, 'i'));
+              const codeMatch = leadText.match(/^([A-Z0-9._/-]{2,22})\s+(.+)$/);
+              items.push({
+                id: crypto.randomUUID(),
+                code: codeMatch ? codeMatch[1] : `PDF-${items.length + 1}`,
+                description: (codeMatch ? codeMatch[2] : leadText).slice(0, 140),
+                ncm: (row.match(/\b\d{8}\b/) || [''])[0],
+                cfop: (row.match(/\b[56]\d{3}\b/) || [''])[0],
+                cst: '00',
+                unit: unitMatch ? unitMatch[1].replace(/\.$/, '').toUpperCase() : 'UN',
+                quantity: q,
+                unitPrice2026: p,
+                priceDecimals: countDecimals(numTokens[k + 1][1]),
+                icmsBase: t,
+                icmsEffectiveRate: detectedIcmsRate,
+                pisRate: summaryPisRate,
+                cofinsRate: summaryCofinsRate,
+                ipi2026Rate: summaryIpiRate ?? 0,
+                ipi2027Mode: 'manter',
+                difalResponsible: 'nao_aplica',
+                cbsRate: 11.2,
+                ibsRate: 0.1,
+                cbsIbsInIcmsBase: true,
+                origins: {
+                  unitPrice2026: 'Encontrado no PDF',
+                  icmsEffectiveRate: detectedIcmsRate !== null ? 'Encontrado no PDF' : 'Precisa conferir',
+                  pisRate: summaryPisRate !== null ? 'Encontrado no PDF' : 'Não localizado',
+                  cofinsRate: summaryCofinsRate !== null ? 'Encontrado no PDF' : 'Não localizado',
+                  ipi2026Rate: summaryIpiRate !== null ? 'Encontrado no PDF' : 'Não localizado',
+                },
+              });
+              matched = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Optional Gemini fallback if still 0 items and GEMINI_API_KEY is available
   if (items.length === 0) {
     const apiKey = process.env.GEMINI_API_KEY;
     if (apiKey && apiKey !== 'MY_GEMINI_API_KEY') {
@@ -989,28 +1615,32 @@ export async function parsePdfBuffer(buffer: Buffer, filename: string): Promise<
     }
   }
 
-  // Fallback for simpler PDF quote with "R$ X,XX"
+  // Extractor 5: Line-by-line R$ price fallback (handles simple price tables without Qty/Total columns)
   if (items.length === 0) {
-    const priceMatches = extractedText.match(/R\$\s*(\d+(?:\.\d{3})*,\d{2})/g) || [];
-    const firstPrice = priceMatches[0] ? numOrNull(priceMatches[0]) : null;
-    if (firstPrice !== null && firstPrice > 0) {
+    for (const row of rows) {
+      if (isIgnoredSummaryLine(row)) continue;
+      const m = row.match(/^(.{3,110}?)\s+R\$\s*(\d+(?:\.\d{3})*,\d{2,4})\b/);
+      if (!m) continue;
+      const desc = cleanPdfDescription(m[1]);
+      const price = parseBrNumber(m[2]);
+      if (!desc || !price || price <= 0 || /^[\d.,\s/#-]+$/.test(desc)) continue;
       items.push({
         id: crypto.randomUUID(),
-        code: 'PDF-1',
-        description: lines[0]?.slice(0, 80) || `Item extraído de ${filename}`,
-        ncm: (extractedText.match(/\b\d{8}\b/) || [''])[0],
-        cfop: (extractedText.match(/\b[56]\d{3}\b/) || [''])[0],
+        code: `PDF-${items.length + 1}`,
+        description: desc,
+        ncm: (row.match(/\b\d{8}\b/) || [''])[0],
+        cfop: (row.match(/\b[56]\d{3}\b/) || [''])[0],
         cst: '00',
         unit: 'UN',
         quantity: 1,
-        unitPrice2026: firstPrice,
-        priceDecimals: 2,
-        icmsBase: detectedIcmsBase,
-        icmsValue: detectedIcmsValue,
+        unitPrice2026: price,
+        priceDecimals: countDecimals(m[2]),
+        icmsBase: price,
+        icmsValue: null,
         icmsEffectiveRate: detectedIcmsRate,
-        pisRate: detectedPisRate,
-        cofinsRate: detectedCofinsRate,
-        ipi2026Rate: detectedIpiRate ?? 0,
+        pisRate: summaryPisRate,
+        cofinsRate: summaryCofinsRate,
+        ipi2026Rate: summaryIpiRate ?? 0,
         ipi2027Mode: 'manter',
         difalResponsible: 'nao_aplica',
         cbsRate: 11.2,
@@ -1019,9 +1649,9 @@ export async function parsePdfBuffer(buffer: Buffer, filename: string): Promise<
         origins: {
           unitPrice2026: 'Encontrado no PDF',
           icmsEffectiveRate: detectedIcmsRate !== null ? 'Encontrado no PDF' : 'Precisa conferir',
-          pisRate: detectedPisRate !== null ? 'Encontrado no PDF' : 'Não localizado',
-          cofinsRate: detectedCofinsRate !== null ? 'Encontrado no PDF' : 'Não localizado',
-          ipi2026Rate: detectedIpiRate !== null ? 'Encontrado no PDF' : 'Não localizado',
+          pisRate: summaryPisRate !== null ? 'Encontrado no PDF' : 'Não localizado',
+          cofinsRate: summaryCofinsRate !== null ? 'Encontrado no PDF' : 'Não localizado',
+          ipi2026Rate: summaryIpiRate !== null ? 'Encontrado no PDF' : 'Não localizado',
         },
       });
     }
@@ -1047,11 +1677,12 @@ export async function parsePdfBuffer(buffer: Buffer, filename: string): Promise<
     simulationInput: {
       title: `PDF — ${filename}`,
       sellerRegime: 'Não identificado',
-      sellerCnpj: cnpjMatches[0] || '',
-      sellerUf: ufMatch ? ufMatch[1].toUpperCase() : '',
-      buyerName: 'Cliente extraído do PDF (conferir)',
-      buyerCnpj: cnpjMatches[1] || '',
-      buyerUf: '',
+      sellerCnpj,
+      sellerUf: '',
+      buyerName: buyerName || 'Cliente extraído do PDF (conferir)',
+      buyerCnpj,
+      buyerUf: detectedBuyerUf,
+      buyerMunicipio: detectedBuyerMunicipio,
       buyerRegime: 'Não sei',
       purchasePurpose: 'Não sei',
       isInterstate: false,
@@ -1098,7 +1729,7 @@ export async function parseUploadedDocument(params: {
     return parseSpreadsheet(params.buffer, params.filename);
   }
   if (ext === '.pdf') {
-    return parsePdfBuffer(params.buffer, params.filename);
+    return parsePdfBuffer(params.buffer, params.filename, params.companyCnpj);
   }
   if (['.png', '.jpg', '.jpeg', '.webp'].includes(ext)) {
     const mime =
