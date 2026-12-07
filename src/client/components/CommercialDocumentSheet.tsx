@@ -1,5 +1,6 @@
 import React from 'react';
 import { formatBRL, formatPct } from '../../shared/taxEngine';
+import { formatBRDate } from '../../shared/dateUtils';
 
 export interface CommercialDocItem {
   code?: string;
@@ -115,13 +116,12 @@ export const CommercialDocumentSheet: React.FC<CommercialDocumentSheetProps> = (
   actionsBar,
 }) => {
   const isPv = docType === 'PV';
-  const docKicker = isPv
-    ? `Pedido de Venda (PV) · a partir de ${baseDate}`
-    : `Proposta Comercial · a partir de ${baseDate}`;
+  const displayBaseDate = formatBRDate(baseDate);
+  const docKicker = `Valores a partir de ${displayBaseDate}`;
   const totalSummaryLabel = isPv ? 'Total do pedido de venda' : 'Total da proposta';
   const grandTotalBarLabel = isPv
-    ? `Total do Pedido de Venda (a partir de ${baseDate})`
-    : `Total da Proposta (a partir de ${baseDate})`;
+    ? 'Total do pedido de venda'
+    : 'Total da proposta';
 
   const taxRows: Array<{ label: string; col26: string; col27: string; bold?: boolean }> = [
     {
@@ -197,7 +197,7 @@ export const CommercialDocumentSheet: React.FC<CommercialDocumentSheetProps> = (
               {docKicker}
             </div>
             <h2 className="text-2xl font-bold tracking-tight text-slate-950 [text-wrap:balance]">
-              {buyer.name || 'Cliente a confirmar'}
+              {isPv ? 'Pedido de venda' : 'Proposta comercial'}
             </h2>
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500">
               {code && (
@@ -244,13 +244,7 @@ export const CommercialDocumentSheet: React.FC<CommercialDocumentSheetProps> = (
               {issuedAt && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span>Emissão {issuedAt.slice(0, 10)}</span>
-                </>
-              )}
-              {validUntil && !isPv && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>Validade {validUntil.slice(0, 10)}</span>
+                  <span>Emissão {formatBRDate(issuedAt)}</span>
                 </>
               )}
               {buyerOrderRef && (
@@ -262,7 +256,7 @@ export const CommercialDocumentSheet: React.FC<CommercialDocumentSheetProps> = (
               {ruleVersion && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="font-mono">Regras {ruleVersion}</span>
+                  <span>Regras {formatBRDate(ruleVersion)}</span>
                 </>
               )}
             </div>
@@ -310,11 +304,11 @@ export const CommercialDocumentSheet: React.FC<CommercialDocumentSheetProps> = (
 
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-white px-4 py-2.5 text-xs text-slate-600">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-            {!isPv && conditions.validityDays != null && (
+            {conditions.validityDays != null && (
               <span>
                 <strong className="font-medium text-slate-900">Validade:</strong>{' '}
                 {conditions.validityDays} dias
-                {validUntil ? ` (até ${validUntil.slice(0, 10)})` : ''}
+                {validUntil ? ` (até ${formatBRDate(validUntil)})` : ''}
               </span>
             )}
             <span>
@@ -341,16 +335,16 @@ export const CommercialDocumentSheet: React.FC<CommercialDocumentSheetProps> = (
 
       {/* Items Table */}
       <div className="overflow-x-auto">
-        <table className="w-full border-collapse text-sm">
+        <table className="w-full border-collapse border border-slate-400 text-sm">
           <thead>
-            <tr className="bg-slate-900 text-left text-xs font-semibold text-white">
+            <tr className="divide-x divide-slate-600 bg-slate-900 text-left text-xs font-semibold text-white">
               <th className="px-6 py-3">Mercadoria / Tributação</th>
               <th className="px-3 py-3 text-right">Qtd / UN</th>
               <th className="px-3 py-3 text-right">Unit. 2027</th>
               <th className="px-6 py-3 text-right">Total 2027</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100 tabular-nums">
+          <tbody className="divide-y divide-slate-400 tabular-nums">
             {items.map((it, idx) => {
               const t = it.taxes2027;
               const taxParts = t
@@ -365,7 +359,7 @@ export const CommercialDocumentSheet: React.FC<CommercialDocumentSheetProps> = (
                 : [];
 
               return (
-                <tr key={`${it.code || idx}-${idx}`} className="hover:bg-slate-50/70">
+                <tr key={`${it.code || idx}-${idx}`} className={`divide-x divide-slate-300 ${idx % 2 ? 'bg-slate-100' : 'bg-white'} hover:bg-slate-200/60`}>
                   <td className="px-6 py-3.5 align-top">
                     <div className="font-semibold text-slate-950">
                       {it.code && it.description !== it.code ? (
@@ -376,7 +370,7 @@ export const CommercialDocumentSheet: React.FC<CommercialDocumentSheetProps> = (
                       {it.description || it.code}
                     </div>
                     {taxParts.length > 0 && (
-                      <div className="mt-1 text-xs text-slate-500">
+                      <div className="mt-2 border-t border-slate-300 pt-2 text-xs leading-relaxed text-slate-600">
                         {taxParts.join(' · ')}
                       </div>
                     )}
@@ -412,7 +406,7 @@ export const CommercialDocumentSheet: React.FC<CommercialDocumentSheetProps> = (
       {/* Operation Taxes Summary */}
       <div className="border-t border-slate-200 bg-slate-50/60 px-6 py-5 sm:px-8">
         <div className="mb-2.5 text-xs font-semibold text-slate-700">
-          Impostos da operação (a partir de {baseDate})
+          Impostos da operação (a partir de {displayBaseDate})
         </div>
         <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
           <table className="w-full border-collapse text-xs tabular-nums">
@@ -420,7 +414,7 @@ export const CommercialDocumentSheet: React.FC<CommercialDocumentSheetProps> = (
               <tr className="border-b border-slate-200 bg-slate-50 text-left font-semibold text-slate-600">
                 <th className="px-4 py-2.5">Componente</th>
                 {show2026Comparison && <th className="px-4 py-2.5 text-right">Cenário de 2026</th>}
-                <th className="px-4 py-2.5 text-right">A partir de {baseDate}</th>
+                <th className="px-4 py-2.5 text-right">A partir de {displayBaseDate}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">

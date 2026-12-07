@@ -21,9 +21,12 @@ import { SimulationInput, TaxRuleVersionBundle } from '../shared/types.js';
 import { db } from './db.js';
 import { parseNfeXml, parsePdfBuffer, parseSpreadsheet, parseUploadedDocument } from './documentParser.js';
 import {
+  buildSalesOrderSnapshot,
   generateProposalPdfBuffer,
+  generateSalesOrderPdfBuffer,
   ProposalSnapshot,
   toPublicProposalPayload,
+  toPublicSalesOrderPayload,
 } from './exportGenerator.js';
 
 export interface SingleTestResult {
@@ -856,6 +859,49 @@ export async function runAllAcceptanceTests(executedBy = 'Sistema'): Promise<Tes
     });
   } catch (e: any) {
     results.push({ id: 'T20', name: 'Expressões proibidas', passed: false, expected: '0 ocorrências', actual: 'erro', error: e.message });
+  }
+
+  // T21: PV preserves the proposal validity and exports a clean, Brazilian-dated document.
+  try {
+    const input = makeBaseT01Input();
+    const proposal: ProposalSnapshot = {
+      proposalId: 'prop-validity-test', code: 'PROP-2026-1234', version: 2,
+      issuedAt: '2026-12-05T10:00:00.000Z', validUntil: '2026-12-12T10:00:00.000Z',
+      seller: { name: 'Empresa Teste', cnpj: '12.345.678/0001-90', uf: 'SC' },
+      buyer: { name: 'Cliente Teste', cnpj: '', uf: 'SP', municipio: '' },
+      commercialConditions: { validityDays: 7, deliveryDays: 60, paymentTerms: '40/30/30', commercialNotes: '' },
+      show2026ComparisonInPdf: false, ruleVersion: DEFAULT_RULE_VERSION,
+      formulaVersion: '2026.12.05-v1', legalTextsVersion: LEGAL_TEXTS_VERSION,
+      confirmedPremisesBy: 'Teste', confirmedPremisesAt: '2026-12-05T10:00:00.000Z',
+      input, result: calculateSimulation(input, DEFAULT_RULE_BUNDLE),
+    };
+    const order = buildSalesOrderSnapshot({
+      orderId: 'ord-validity-test', code: 'PV-2026-1234', status: 'Aguardando',
+      issuedAt: '2026-12-07T00:30:00.000Z', deliveryDays: 30, proposalSnapshot: proposal,
+    });
+    const payload = toPublicSalesOrderPayload(order);
+    const pdf = await generateSalesOrderPdfBuffer(order);
+    const pdfjsLib = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const parsed = await pdfjsLib.getDocument({ data: new Uint8Array(pdf), verbosity: 0 }).promise;
+    let text = '';
+    for (let p = 1; p <= parsed.numPages; p++) {
+      const page = await parsed.getPage(p);
+      const content = await page.getTextContent();
+      text += content.items.map((item: any) => item.str || '').join(' ') + '\n';
+    }
+    const inheritsValidity = payload.commercialConditions.validityDays === 7 && text.includes('Validade: 7 dias');
+    const preservesConditions = order.commercialConditions.deliveryDays === 30 && proposal.commercialConditions.deliveryDays === 60;
+    const brazilianDates = text.includes('07/12/2026') && !/\b\d{4}-\d{2}-\d{2}\b/.test(text);
+    const singleOrigin = text.split(proposal.code).length - 1 === 1;
+    const ok = inheritsValidity && preservesConditions && brazilianDates && singleOrigin;
+    results.push({
+      id: 'T21', name: 'PV herda validade e usa datas brasileiras sem repetir a proposta de origem',
+      passed: ok, expected: 'Validade 7 dias; entrega ajustada sem alterar proposta; 07/12/2026; origem uma vez',
+      actual: `Validade=${inheritsValidity}; Condições=${preservesConditions}; DatasBR=${brazilianDates}; OrigemÚnica=${singleOrigin}`,
+      error: ok ? undefined : 'Validade, datas ou identificação do PV divergiram.',
+    });
+  } catch (e: any) {
+    results.push({ id: 'T21', name: 'Validade e apresentação do PV', passed: false, expected: 'PV válido', actual: 'erro', error: e.message });
   }
 
   const totalPassed = results.filter((r) => r.passed).length;

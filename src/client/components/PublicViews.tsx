@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { apiFetch } from '../api';
 import { CommercialDocumentSheet } from './CommercialDocumentSheet';
+import { formatBRDate } from '../../shared/dateUtils';
 
 export const PublicProposalView: React.FC<{ token: string }> = ({ token }) => {
   const [data, setData] = useState<any>(null);
@@ -116,6 +117,7 @@ export const PublicSalesOrderView: React.FC<{ token: string }> = ({ token }) => 
         seller={o.seller}
         buyer={o.buyer}
         conditions={{
+          validityDays: o.commercialConditions.validityDays,
           deliveryDays: o.commercialConditions.deliveryDays,
           paymentTerms: o.commercialConditions.paymentTerms,
           notes: o.commercialConditions.notes,
@@ -126,7 +128,7 @@ export const PublicSalesOrderView: React.FC<{ token: string }> = ({ token }) => 
         show2026Comparison={Boolean(o.show2026Comparison)}
         taxesSummary={ts}
         premisesSummary={o.premisesSummary}
-        footerText={`Identificador PV: ${o.code} (${o.orderId}) · Origem: ${o.proposalCode}-v${o.proposalVersion} — ${o.notices.pdfFooter}`}
+        footerText={o.notices.pdfFooter.replace(o.ruleVersion, formatBRDate(o.ruleVersion))}
       />
     </div>
   );
@@ -192,7 +194,7 @@ export const PublicAccountantView: React.FC<{ token: string }> = ({ token }) => 
     <div className="mx-auto max-w-3xl space-y-6 px-4 py-8">
       <div className="rounded-lg border border-slate-200 bg-white p-6">
         <div className="text-xs text-slate-500">
-          Acesso restrito para contador · Expira em {data.expiresAt.slice(0, 10)}
+          Acesso restrito para contador · Expira em {formatBRDate(data.expiresAt)}
         </div>
         <h1 className="mt-1 text-lg font-bold text-slate-900">
           Conferência de parâmetros fiscais — {data.simulationTitle}

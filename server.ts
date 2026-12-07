@@ -1441,6 +1441,16 @@ function resolveOrderSnapshot(orderRow: any): SalesOrderSnapshot | null {
   if (orderRow.snapshot_json) {
     try {
       const parsed = JSON.parse(orderRow.snapshot_json) as SalesOrderSnapshot;
+      // Older saved orders omitted validity. Recover it from their original proposal,
+      // preserving all saved order prices, payment terms and other conditions.
+      if (parsed.commercialConditions.validityDays == null) {
+        const source = db.prepare('SELECT snapshot_json FROM proposals WHERE id = ? AND company_id = ?')
+          .get(orderRow.proposal_id, orderRow.company_id) as any;
+        if (source?.snapshot_json) {
+          const proposal = JSON.parse(source.snapshot_json) as ProposalSnapshot;
+          parsed.commercialConditions.validityDays = proposal.commercialConditions.validityDays;
+        }
+      }
       if (orderRow.status) parsed.status = orderRow.status;
       if (!parsed.seller.logoDataUrl && currentLogo) {
         parsed.seller.logoDataUrl = currentLogo;

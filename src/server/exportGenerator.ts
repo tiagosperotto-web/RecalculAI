@@ -3,6 +3,7 @@ import * as XLSX from 'xlsx';
 import { formatNotice } from '../shared/legalTexts.js';
 import { formatBRL, formatPct } from '../shared/taxEngine.js';
 import { SimulationInput, SimulationResult } from '../shared/types.js';
+import { formatBRDate } from '../shared/dateUtils.js';
 
 export interface ProposalSnapshot {
   proposalId: string;
@@ -147,7 +148,7 @@ export function toPublicProposalPayload(snapshot: ProposalSnapshot) {
         status: p.status,
       })),
     notices: {
-      pdfFooter: formatNotice('AV-12', { versão: snapshot.ruleVersion }),
+      pdfFooter: formatNotice('AV-12', { versão: formatBRDate(snapshot.ruleVersion) }),
     },
   };
 }
@@ -174,6 +175,7 @@ export interface SalesOrderSnapshot {
     municipio: string;
   };
   commercialConditions: {
+    validityDays: number;
     deliveryDays: number;
     paymentTerms: string;
     notes: string;
@@ -217,6 +219,7 @@ export function buildSalesOrderSnapshot(params: {
     seller: pub.seller,
     buyer: pub.buyer,
     commercialConditions: {
+      validityDays: pub.commercialConditions.validityDays,
       deliveryDays:
         Number(params.deliveryDays) > 0
           ? Number(params.deliveryDays)
@@ -289,7 +292,7 @@ function renderCommercialDocumentPdf(params: {
   metaRows: Array<{ label: string; value: string; color?: string }>;
   seller: { name: string; cnpj: string; uf: string; logoDataUrl?: string };
   buyer: { name: string; cnpj: string; uf: string; municipio: string };
-  statusInfoLine: string;
+  statusInfoLine?: string;
   items: ReturnType<typeof toPublicProposalPayload>['items'];
   total2027: number;
   totalBarLabel: string;
@@ -330,19 +333,14 @@ function renderCommercialDocumentPdf(params: {
       }
     }
 
-    doc.font('Helvetica-Bold').fontSize(8).fillColor(accentColor).text(
-      params.docType === 'PV' ? 'PEDIDO DE VENDA' : 'PROPOSTA COMERCIAL',
-      40,
-      textStartY
-    );
-    doc.font('Helvetica-Bold').fontSize(15).fillColor('#0F172A').text(params.title, 40, textStartY + 12, {
+    doc.font('Helvetica-Bold').fontSize(17).fillColor(accentColor).text(params.title, 40, textStartY, {
       width: leftW,
     });
     const titleH = doc.heightOfString(params.title, { width: leftW });
     doc.font('Helvetica').fontSize(8.5).fillColor('#475569').text(
       params.subtitleLine,
       40,
-      textStartY + 14 + titleH,
+      textStartY + titleH + 7,
       { width: leftW }
     );
     const subtitleH = doc.heightOfString(params.subtitleLine, { width: leftW });
@@ -373,7 +371,7 @@ function renderCommercialDocumentPdf(params: {
       my += metaRowHeights[mIdx];
     }
 
-    let y = Math.max(textStartY + 18 + titleH + subtitleH, headerTop + metaCardH) + 12;
+    let y = Math.max(textStartY + 7 + titleH + subtitleH, headerTop + metaCardH) + 14;
 
     // Two-column party panels
     const colGap = 12;
@@ -410,25 +408,29 @@ function renderCommercialDocumentPdf(params: {
     });
 
     y += panelH + 10;
-    doc.font('Helvetica').fontSize(8).fillColor('#64748B').text(params.statusInfoLine, 40, y, { width: pageWidth });
+    if (params.statusInfoLine) {
+      doc.font('Helvetica').fontSize(8).fillColor('#64748B').text(params.statusInfoLine, 40, y, { width: pageWidth });
+      y += doc.heightOfString(params.statusInfoLine, { width: pageWidth }) + 6;
+    }
 
     // Items Table Layout Constants (total width across 40 .. 40 + pageWidth)
     const colCodeX = 46;
-    const colCodeW = 82;
+    const colCodeW = 74;
     const colDescX = 132;
-    const colDescW = 186;
+    const colDescW = 180;
     const colUnX = 322;
-    const colUnW = 24;
-    const colQtyX = 348;
-    const colQtyW = 48;
-    const colUnitX = 400;
-    const colUnitW = 68;
-    const colTotX = 472;
-    const colTotW = 77;
+    const colUnW = 18;
+    const colQtyX = 352;
+    const colQtyW = 40;
+    const colUnitX = 404;
+    const colUnitW = 64;
+    const colTotX = 480;
+    const colTotW = pageWidth + 40 - colTotX - 6;
+    const columnEdges = [40, 126, 318, 346, 398, 474, 40 + pageWidth];
     const taxLineX = colDescX;
-    const taxLineW = colTotX + colTotW - taxLineX; // exact right edge alignment (417pt)
+    const taxLineW = colTotX + colTotW - taxLineX;
 
-    y += 16;
+    y += 6;
     const drawTableHeader = (topY: number) => {
       doc.rect(40, topY, pageWidth, 22).fill('#0F172A');
       doc.font('Helvetica-Bold').fontSize(8).fillColor('#FFFFFF');
@@ -438,6 +440,9 @@ function renderCommercialDocumentPdf(params: {
       doc.text('Qtd', colQtyX, topY + 7, { width: colQtyW, align: 'right' });
       doc.text('Unit. 2027', colUnitX, topY + 7, { width: colUnitW, align: 'right' });
       doc.text('Total 2027', colTotX, topY + 7, { width: colTotW, align: 'right' });
+      doc.save().lineWidth(0.5).strokeColor('#475569');
+      for (const x of columnEdges) doc.moveTo(x, topY).lineTo(x, topY + 22).stroke();
+      doc.restore();
       return topY + 22;
     };
 
@@ -465,13 +470,18 @@ function renderCommercialDocumentPdf(params: {
       const codeHeight = doc.heightOfString(item.code || '', { width: colCodeW });
       doc.font('Helvetica-Bold').fontSize(8.5);
       const descHeight = doc.heightOfString(displayDesc, { width: colDescW });
-      doc.font('Helvetica').fontSize(7.2);
+      doc.font('Helvetica').fontSize(7.5);
       const taxLineHeight = doc.heightOfString(taxLine, { width: taxLineW });
+      doc.font('Helvetica').fontSize(8.5);
+      const quantityHeight = doc.heightOfString(item.quantity.toLocaleString('pt-BR'), { width: colQtyW });
+      const unitHeight = doc.heightOfString(formatBRL(item.unitPrice2027, item.priceDecimals), { width: colUnitW });
+      doc.font('Helvetica-Bold');
+      const totalHeight = doc.heightOfString(formatBRL(item.total2027, 2), { width: colTotW });
 
-      const padTop = 6;
-      const taxGap = 3;
-      const padBottom = 7;
-      const mainRowH = Math.max(13, codeHeight, descHeight);
+      const padTop = 8;
+      const taxGap = 8;
+      const padBottom = 8;
+      const mainRowH = Math.max(13, codeHeight, descHeight, quantityHeight, unitHeight, totalHeight);
       const blockHeight = padTop + mainRowH + taxGap + taxLineHeight + padBottom;
 
       if (y + blockHeight > 760) {
@@ -480,9 +490,13 @@ function renderCommercialDocumentPdf(params: {
         y = drawTableHeader(y);
       }
 
-      if (idx % 2 === 1) {
-        doc.rect(40, y, pageWidth, blockHeight).fill('#F8FAFC');
-      }
+      doc.rect(40, y, pageWidth, blockHeight).fill(idx % 2 === 1 ? '#F1F5F9' : '#FFFFFF');
+      const mainBottom = y + padTop + mainRowH + 4;
+      doc.save().strokeColor('#94A3B8').lineWidth(0.65);
+      doc.rect(40, y, pageWidth, blockHeight).stroke();
+      for (const x of columnEdges.slice(1, -1)) doc.moveTo(x, y).lineTo(x, mainBottom).stroke();
+      doc.moveTo(colCodeX + colCodeW + 6, mainBottom).lineTo(40 + pageWidth, mainBottom).strokeColor('#CBD5E1').stroke();
+      doc.restore();
 
       const contentTop = y + padTop;
       doc.font('Helvetica-Bold').fontSize(7.8).fillColor('#334155').text(item.code || '—', colCodeX, contentTop, { width: colCodeW });
@@ -492,7 +506,7 @@ function renderCommercialDocumentPdf(params: {
       doc.font('Helvetica').fontSize(8.5).fillColor('#0F172A').text(formatBRL(item.unitPrice2027, item.priceDecimals), colUnitX, contentTop, { width: colUnitW, align: 'right' });
       doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#0F172A').text(formatBRL(item.total2027, 2), colTotX, contentTop, { width: colTotW, align: 'right' });
 
-      doc.font('Helvetica').fontSize(7.2).fillColor('#64748B').text(
+      doc.font('Helvetica').fontSize(7.5).fillColor('#475569').text(
         taxLine,
         taxLineX,
         contentTop + mainRowH + taxGap,
@@ -500,7 +514,6 @@ function renderCommercialDocumentPdf(params: {
       );
 
       y += blockHeight;
-      doc.moveTo(40, y).lineTo(40 + pageWidth, y).strokeColor('#E2E8F0').lineWidth(0.5).stroke();
     }
 
     // Grand total bar
@@ -629,7 +642,7 @@ function renderCommercialDocumentPdf(params: {
 export async function generateProposalPdfBuffer(snapshot: ProposalSnapshot): Promise<Buffer> {
   const pub = toPublicProposalPayload(snapshot);
   const conditionsLines = [
-    `Validade da proposta: ${pub.commercialConditions.validityDays} dias (até ${pub.validUntil.slice(0, 10)})  |  Prazo de entrega: ${pub.commercialConditions.deliveryDays} dias`,
+    `Validade: ${pub.commercialConditions.validityDays} dias (até ${formatBRDate(pub.validUntil)})  |  Prazo de entrega: ${pub.commercialConditions.deliveryDays} dias`,
     `Condição de pagamento: ${pub.commercialConditions.paymentTerms}`,
   ];
   if (pub.commercialConditions.commercialNotes) {
@@ -638,13 +651,11 @@ export async function generateProposalPdfBuffer(snapshot: ProposalSnapshot): Pro
 
   return renderCommercialDocumentPdf({
     docType: 'PROPOSTA',
-    title: 'PROPOSTA COMERCIAL — A PARTIR DE 01/01/2027',
+    title: 'PROPOSTA COMERCIAL',
     code: `${pub.code} (v${pub.version})`,
-    subtitleLine: `Documento comercial com valores vigentes a partir de ${pub.baseDate}`,
+    subtitleLine: `Valores a partir de ${formatBRDate(pub.baseDate)}`,
     metaRows: [
-      { label: 'Emissão', value: pub.issuedAt.slice(0, 10) },
-      { label: 'Validade', value: pub.validUntil.slice(0, 10) },
-      { label: 'Regras', value: pub.ruleVersion },
+      { label: 'Emissão', value: formatBRDate(pub.issuedAt) },
     ],
     seller: pub.seller,
     buyer: pub.buyer,
@@ -663,18 +674,15 @@ export async function generateProposalPdfBuffer(snapshot: ProposalSnapshot): Pro
 
 export async function generateSalesOrderPdfBuffer(snapshot: SalesOrderSnapshot): Promise<Buffer> {
   const conditionsLines = [
-    `Proposta de origem: ${snapshot.proposalCode} (v${snapshot.proposalVersion})  |  Prazo de entrega: ${snapshot.commercialConditions.deliveryDays} dias`,
+    `Validade: ${snapshot.commercialConditions.validityDays} dias  |  Prazo de entrega: ${snapshot.commercialConditions.deliveryDays} dias`,
     `Condição de pagamento: ${snapshot.commercialConditions.paymentTerms}`,
   ];
-  if (snapshot.buyerOrderRef) {
-    conditionsLines.push(`Pedido / OC do cliente: ${snapshot.buyerOrderRef}`);
-  }
   if (snapshot.commercialConditions.notes) {
     conditionsLines.push(`Observações do pedido: ${snapshot.commercialConditions.notes}`);
   }
 
   const metaRows: Array<{ label: string; value: string; color?: string }> = [
-    { label: 'Emissão PV', value: snapshot.issuedAt.slice(0, 10) },
+    { label: 'Emissão', value: formatBRDate(snapshot.issuedAt) },
     { label: 'Proposta orig.', value: `${snapshot.proposalCode} v${snapshot.proposalVersion}` },
     { label: 'Situação', value: snapshot.status || 'Aguardando', color: getPvStatusPdfColor(snapshot.status || 'Aguardando') },
   ];
@@ -684,13 +692,12 @@ export async function generateSalesOrderPdfBuffer(snapshot: SalesOrderSnapshot):
 
   return renderCommercialDocumentPdf({
     docType: 'PV',
-    title: 'PEDIDO DE VENDA (PV) — A PARTIR DE 01/01/2027',
+    title: 'PEDIDO DE VENDA',
     code: snapshot.code,
-    subtitleLine: `Novo documento gerado a partir da proposta ${snapshot.proposalCode} (v${snapshot.proposalVersion})`,
+    subtitleLine: `Valores a partir de ${formatBRDate(snapshot.baseDate)}`,
     metaRows,
     seller: snapshot.seller,
     buyer: snapshot.buyer,
-    statusInfoLine: `Documento vinculado à proposta ${snapshot.proposalCode} v${snapshot.proposalVersion}  ·  Regras ${snapshot.ruleVersion}`,
     items: snapshot.items,
     total2027: snapshot.total2027,
     totalBarLabel: 'TOTAL DO PEDIDO DE VENDA (A PARTIR DE 01/01/2027)',
@@ -699,7 +706,7 @@ export async function generateSalesOrderPdfBuffer(snapshot: SalesOrderSnapshot):
     show2026Comparison: snapshot.show2026ComparisonInPdf,
     totalSummaryLabel: 'Total do pedido de venda',
     premisesSummary: snapshot.premisesSummary,
-    footerText: `Identificador PV: ${snapshot.code} (${snapshot.orderId}) · Origem: ${snapshot.proposalCode}-v${snapshot.proposalVersion} — ${snapshot.notices.pdfFooter}`,
+    footerText: snapshot.notices.pdfFooter.replace(snapshot.ruleVersion, formatBRDate(snapshot.ruleVersion)),
   });
 }
 

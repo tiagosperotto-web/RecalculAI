@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { formatBRL } from '../../shared/taxEngine';
+import { formatBRDate } from '../../shared/dateUtils';
 import { apiFetch, downloadAuthorizedFile } from '../api';
 import {
   CommercialDocumentSheet,
@@ -373,11 +374,11 @@ export const ProposalsView: React.FC<ProposalsViewProps> = ({ onOpenSimulation }
                         {p.status}
                       </span>
                       <span aria-hidden="true">·</span>
-                      <span>Emissão {p.issuedAt.slice(0, 10)}</span>
+                      <span>Emissão {formatBRDate(p.issuedAt)}</span>
                       <span aria-hidden="true">·</span>
-                      <span>Validade {p.validUntil.slice(0, 10)}</span>
+                      <span>Validade {formatBRDate(p.validUntil)}</span>
                       <span aria-hidden="true">·</span>
-                      <span className="font-mono">Regras {p.ruleVersion}</span>
+                      <span>Regras {formatBRDate(p.ruleVersion)}</span>
                     </div>
                     <h3 className="text-base font-bold text-slate-950">
                       {p.buyerName} {p.buyerUf ? `(${p.buyerUf})` : ''}
@@ -577,7 +578,7 @@ export const ProposalsView: React.FC<ProposalsViewProps> = ({ onOpenSimulation }
                       </>
                     )}
                     <span aria-hidden="true">·</span>
-                    <span>Emissão {o.created_at.slice(0, 10)}</span>
+                    <span>Emissão {formatBRDate(o.created_at)}</span>
                   </div>
                   <h3 className="text-base font-bold text-slate-950">
                     {o.buyer_name} {o.buyer_uf ? `(${o.buyer_uf})` : ''}
@@ -854,6 +855,7 @@ export const ProposalsView: React.FC<ProposalsViewProps> = ({ onOpenSimulation }
                 seller={docModal.snapshot.seller}
                 buyer={docModal.snapshot.buyer}
                 conditions={{
+                  validityDays: docModal.snapshot.commercialConditions.validityDays,
                   deliveryDays: docModal.snapshot.commercialConditions.deliveryDays,
                   paymentTerms: docModal.snapshot.commercialConditions.paymentTerms,
                   notes: docModal.snapshot.commercialConditions.notes,
@@ -864,7 +866,7 @@ export const ProposalsView: React.FC<ProposalsViewProps> = ({ onOpenSimulation }
                 show2026Comparison={Boolean(docModal.snapshot.show2026ComparisonInPdf)}
                 taxesSummary={docModal.snapshot.taxesSummary}
                 premisesSummary={docModal.snapshot.premisesSummary}
-                footerText={`Identificador PV: ${docModal.snapshot.code} (${docModal.snapshot.orderId}) · Origem: ${docModal.snapshot.proposalCode}-v${docModal.snapshot.proposalVersion} — ${docModal.snapshot.notices?.pdfFooter || ''}`}
+                footerText={docModal.snapshot.notices?.pdfFooter?.replace(docModal.snapshot.ruleVersion, formatBRDate(docModal.snapshot.ruleVersion)) || ''}
               />
             ) : (
               (() => {
