@@ -37,6 +37,7 @@ export function initDatabase() {
       commercial_notes TEXT NOT NULL DEFAULT '',
       show_2026_comparison INTEGER NOT NULL DEFAULT 0,
       retention_days INTEGER NOT NULL DEFAULT 365,
+      logo_data_url TEXT DEFAULT '',
       created_at TEXT NOT NULL
     );
 
@@ -255,6 +256,12 @@ export function initDatabase() {
     if (!existingOrderColNames.has(col)) {
       db.exec(`ALTER TABLE sales_orders ADD COLUMN ${col} ${def};`);
     }
+  }
+
+  // Safe migration for pre-existing companies tables (logo_data_url)
+  const companyCols = db.prepare('PRAGMA table_info(companies)').all() as Array<{ name: string }>;
+  if (!companyCols.some((c) => c.name === 'logo_data_url')) {
+    db.exec("ALTER TABLE companies ADD COLUMN logo_data_url TEXT DEFAULT '';");
   }
 
   seedInitialData();

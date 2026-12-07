@@ -32,6 +32,20 @@ export interface CommercialDocTaxesSummary {
   taxes2027: { icms: number; cbs: number; ibs: number; ipi: number; difalFcp: number };
 }
 
+export const PV_STATUS_OPTIONS = ['Aguardando', 'Aprovado', 'Reprovado'] as const;
+export type PvStatus = (typeof PV_STATUS_OPTIONS)[number];
+
+export function getPvStatusBadgeClass(status?: string | null): string {
+  const s = String(status || 'Aguardando').trim();
+  if (s === 'Aprovado' || s === 'Confirmado') {
+    return 'border border-emerald-300 bg-emerald-50 text-emerald-800';
+  }
+  if (s === 'Reprovado') {
+    return 'border border-red-300 bg-red-50 text-red-800';
+  }
+  return 'border border-amber-300 bg-amber-50 text-amber-800';
+}
+
 interface CommercialDocumentSheetProps {
   docType: 'PROPOSTA' | 'PV';
   code?: string;
@@ -47,6 +61,7 @@ interface CommercialDocumentSheetProps {
     name?: string;
     cnpj?: string;
     uf?: string;
+    logoDataUrl?: string;
   };
   buyer: {
     name?: string;
@@ -167,6 +182,13 @@ export const CommercialDocumentSheet: React.FC<CommercialDocumentSheetProps> = (
       <div className="border-b border-slate-200 px-6 py-6 sm:px-8">
         <div className="flex flex-wrap items-start justify-between gap-6">
           <div className="min-w-0 flex-1 space-y-1.5">
+            {seller?.logoDataUrl && (
+              <img
+                src={seller.logoDataUrl}
+                alt={seller.name || 'Logotipo da empresa'}
+                className="mb-2 max-h-12 max-w-[180px] object-contain"
+              />
+            )}
             <div
               className={`text-xs font-semibold ${
                 isPv ? 'text-teal-800' : 'text-slate-600'
@@ -198,17 +220,25 @@ export const CommercialDocumentSheet: React.FC<CommercialDocumentSheetProps> = (
               {statusLabel && (
                 <>
                   {(code || originProposal) && <span aria-hidden="true">·</span>}
-                  <span
-                    className={
-                      statusLabel === 'Aprovada' || statusLabel === 'Confirmado'
-                        ? 'font-semibold text-teal-800'
-                        : statusLabel === 'Vencida'
-                          ? 'font-semibold text-red-700'
-                          : 'font-medium text-slate-700'
-                    }
-                  >
-                    {statusLabel}
-                  </span>
+                  {isPv ? (
+                    <span
+                      className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-semibold ${getPvStatusBadgeClass(statusLabel)}`}
+                    >
+                      {statusLabel}
+                    </span>
+                  ) : (
+                    <span
+                      className={
+                        statusLabel === 'Aprovada' || statusLabel === 'Confirmado'
+                          ? 'font-semibold text-teal-800'
+                          : statusLabel === 'Vencida'
+                            ? 'font-semibold text-red-700'
+                            : 'font-medium text-slate-700'
+                      }
+                    >
+                      {statusLabel}
+                    </span>
+                  )}
                 </>
               )}
               {issuedAt && (

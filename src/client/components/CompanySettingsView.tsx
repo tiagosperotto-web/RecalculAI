@@ -22,12 +22,14 @@ export const CompanySettingsView: React.FC<CompanySettingsViewProps> = ({
     paymentTerms: company?.paymentTerms || '',
     commercialNotes: company?.commercialNotes || '',
     show2026Comparison: company?.show2026Comparison ?? false,
+    logoDataUrl: company?.logoDataUrl || '',
   });
   const [users, setUsers] = useState<any[]>([]);
   const [newUser, setNewUser] = useState({ name: '', email: '', password: '', role: 'seller' });
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [processingLogo, setProcessingLogo] = useState(false);
 
   const loadUsers = async () => {
     try {
@@ -42,6 +44,23 @@ export const CompanySettingsView: React.FC<CompanySettingsViewProps> = ({
     void loadUsers();
   }, []);
 
+  useEffect(() => {
+    if (!company) return;
+    setForm((prev) => ({
+      ...prev,
+      name: company.name ?? prev.name,
+      cnpj: company.cnpj ?? prev.cnpj,
+      uf: company.uf ?? prev.uf,
+      defaultRegime: company.defaultRegime ?? prev.defaultRegime,
+      validityDays: company.validityDays ?? prev.validityDays,
+      deliveryDays: company.deliveryDays ?? prev.deliveryDays,
+      paymentTerms: company.paymentTerms ?? prev.paymentTerms,
+      commercialNotes: company.commercialNotes ?? prev.commercialNotes,
+      show2026Comparison: company.show2026Comparison ?? prev.show2026Comparison,
+      logoDataUrl: company.logoDataUrl ?? '',
+    }));
+  }, [company]);
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavedMsg(null);
@@ -55,6 +74,86 @@ export const CompanySettingsView: React.FC<CompanySettingsViewProps> = ({
       onUpdated();
     } catch (err: any) {
       setErrMsg(err.message);
+    }
+  };
+
+  const persistLogo = async (nextLogoDataUrl: string, successMessage: string) => {
+    setSavedMsg(null);
+    setErrMsg(null);
+    const nextForm = { ...form, logoDataUrl: nextLogoDataUrl };
+    setForm(nextForm);
+    await apiFetch('/api/company/settings', {
+      method: 'PATCH',
+      body: JSON.stringify({ logoDataUrl: nextLogoDataUrl }),
+    });
+    setSavedMsg(successMessage);
+    onUpdated();
+  };
+
+  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setErrMsg(null);
+    setSavedMsg(null);
+    if (!file.type.startsWith('image/')) {
+      setErrMsg('Selecione um arquivo de imagem válido (PNG, JPG ou WEBP).');
+      return;
+    }
+    setProcessingLogo(true);
+    try {
+      const objectUrl = URL.createObjectURL(file);
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const maxW = 360;
+            const maxH = 120;
+            const ratio = Math.min(maxW / (img.width || maxW), maxH / (img.height || maxH), 1);
+            const width = Math.max(1, Math.round((img.width || maxW) * ratio));
+            const height = Math.max(1, Math.round((img.height || maxH) * ratio));
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              reject(new Error('Não foi possível processar a imagem do logotipo.'));
+              return;
+            }
+            ctx.clearRect(0, 0, width, height);
+            ctx.drawImage(img, 0, 0, width, height);
+            resolve(canvas.toDataURL('image/png'));
+          } catch (err) {
+            reject(err);
+          } finally {
+            URL.revokeObjectURL(objectUrl);
+          }
+        };
+        img.onerror = () => {
+          URL.revokeObjectURL(objectUrl);
+          reject(new Error('Falha ao carregar a imagem selecionada.'));
+        };
+        img.src = objectUrl;
+      });
+      if (dataUrl.length > 480000) {
+        throw new Error('O logotipo excede o limite de tamanho permitido.');
+      }
+      await persistLogo(dataUrl, 'Logotipo da empresa salvo.');
+    } catch (err: any) {
+      setErrMsg(err.message || 'Erro ao enviar logotipo.');
+    } finally {
+      setProcessingLogo(false);
+    }
+  };
+
+  const handleRemoveLogo = async () => {
+    setProcessingLogo(true);
+    try {
+      await persistLogo('', 'Logotipo removido.');
+    } catch (err: any) {
+      setErrMsg(err.message || 'Erro ao remover logotipo.');
+    } finally {
+      setProcessingLogo(false);
     }
   };
 
@@ -87,7 +186,7 @@ export const CompanySettingsView: React.FC<CompanySettingsViewProps> = ({
       <div className="border-b border-slate-200 pb-4">
         <h1 className="text-xl font-bold text-slate-900">Configurações da empresa</h1>
         <p className="text-xs text-slate-500">
-          Condições comerciais padrão, equipe e gerenciamento de dados da organização.
+          Condições comerciais padrão, logotipo, equipe e gerenciamento de dados da organização.
         </p>
       </div>
 
@@ -106,6 +205,49 @@ export const CompanySettingsView: React.FC<CompanySettingsViewProps> = ({
         <form onSubmit={handleSave} className="space-y-4 rounded-lg border border-slate-200 bg-white p-5">
           <h2 className="text-sm font-semibold text-slate-900">Dados cadastrais e proposta padrão</h2>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-600">Logotipo da empresa</label>
+              <p className="mt-0.5 text-[11px] text-slate-500">
+                Exibido no cabeçalho das propostas comerciais, PVs e PDFs (PNG, JPG ou WEBP).
+              </p>
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                {form.logoDataUrl ? (
+                  <img
+                    src={form.logoDataUrl}
+                    alt="Logotipo da empresa"
+                    className="max-h-14 max-w-[200px] rounded bg-white object-contain p-1"
+                  />
+                ) : (
+                  <span className="text-xs text-slate-500">Nenhum logotipo cadastrado</span>
+                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="cursor-pointer rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-100">
+                    {processingLogo
+                      ? 'Processando...'
+                      : form.logoDataUrl
+                        ? 'Trocar logotipo'
+                        : 'Inserir logotipo'}
+                    <input
+                      type="file"
+                      accept=".png,.jpg,.jpeg,.webp,.svg"
+                      disabled={processingLogo}
+                      onChange={handleLogoUpload}
+                      className="hidden"
+                    />
+                  </label>
+                  {form.logoDataUrl && (
+                    <button
+                      type="button"
+                      disabled={processingLogo}
+                      onClick={() => void handleRemoveLogo()}
+                      className="rounded-md border border-red-200 bg-white px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
+                    >
+                      Remover
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
             <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-slate-600">Razão Social</label>
               <input

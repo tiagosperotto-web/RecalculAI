@@ -27,7 +27,12 @@ import {
   SimulationResult,
 } from '../../shared/types';
 import { apiFetch, downloadAuthorizedFile } from '../api';
-import { CommercialDocumentSheet } from './CommercialDocumentSheet';
+import {
+  CommercialDocumentSheet,
+  getPvStatusBadgeClass,
+  PV_STATUS_OPTIONS,
+  PvStatus,
+} from './CommercialDocumentSheet';
 import { NoticeBanner } from './NoticeBanner';
 
 export interface GeneratedProposalInfo {
@@ -55,6 +60,7 @@ interface SimulationWorkspaceProps {
     name?: string;
     cnpj?: string;
     uf?: string;
+    logoDataUrl?: string;
     defaultRegime?: string;
     validityDays: number;
     deliveryDays: number;
@@ -131,6 +137,7 @@ export const SimulationWorkspace: React.FC<SimulationWorkspaceProps> = ({
   const [createdPv, setCreatedPv] = useState<{
     id: string;
     code: string;
+    status?: string;
     publicToken?: string;
     snapshot?: any;
   } | null>(
@@ -146,6 +153,7 @@ export const SimulationWorkspace: React.FC<SimulationWorkspaceProps> = ({
   const [pvBuyerOrderRef, setPvBuyerOrderRef] = useState('');
   const [pvNotes, setPvNotes] = useState('');
   const [creatingPv, setCreatingPv] = useState(false);
+  const [updatingPvStatus, setUpdatingPvStatus] = useState(false);
   const [showPvDocumentModal, setShowPvDocumentModal] = useState(false);
   const [pvLinkCopied, setPvLinkCopied] = useState(false);
 
@@ -333,6 +341,7 @@ export const SimulationWorkspace: React.FC<SimulationWorkspaceProps> = ({
           setCreatedPv({
             id: createdPv.id,
             code: createdPv.code,
+            status: orderRes.status || orderRes.snapshot.status || 'Aguardando',
             publicToken: orderRes.publicToken,
             snapshot: orderRes.snapshot,
           });
@@ -365,6 +374,7 @@ export const SimulationWorkspace: React.FC<SimulationWorkspaceProps> = ({
       setCreatedPv({
         id: pvResp.id,
         code: pvResp.code,
+        status: pvResp.status || pvResp.snapshot?.status || 'Aguardando',
         publicToken: pvResp.publicToken,
         snapshot: pvResp.snapshot,
       });
@@ -375,6 +385,32 @@ export const SimulationWorkspace: React.FC<SimulationWorkspaceProps> = ({
       setPropError(err.message || 'Erro ao gerar pedido de venda (PV).');
     } finally {
       setCreatingPv(false);
+    }
+  };
+
+  const handleUpdatePvStatus = async (nextStatus: PvStatus) => {
+    if (!createdPv) return;
+    setPropError(null);
+    setUpdatingPvStatus(true);
+    try {
+      const resp = await apiFetch(`/api/orders/${createdPv.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      setCreatedPv((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: resp.status,
+              snapshot: resp.snapshot || { ...prev.snapshot, status: resp.status },
+            }
+          : prev
+      );
+      if (onProposalCreated) onProposalCreated();
+    } catch (err: any) {
+      setPropError(err.message || 'Erro ao atualizar status do PV.');
+    } finally {
+      setUpdatingPvStatus(false);
     }
   };
 
@@ -575,6 +611,7 @@ export const SimulationWorkspace: React.FC<SimulationWorkspaceProps> = ({
             name: companyDefaults?.name || 'Sua empresa',
             cnpj: input.sellerCnpj || companyDefaults?.cnpj || '',
             uf: input.sellerUf || companyDefaults?.uf || '',
+            logoDataUrl: companyDefaults?.logoDataUrl || '',
           }}
           buyer={{
             name: input.buyerName || 'Cliente a confirmar',
@@ -857,8 +894,31 @@ export const SimulationWorkspace: React.FC<SimulationWorkspaceProps> = ({
         <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/60 p-4 sm:p-6">
           <div className="mx-auto max-w-4xl space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3">
-              <div className="text-xs text-slate-600">
-                Documento gerado: <strong className="font-mono text-slate-950">{createdPv.code}</strong>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                <span>
+                  Documento gerado: <strong className="font-mono text-slate-950">{createdPv.code}</strong>
+                </span>
+                <div className="flex flex-wrap items-center gap-1 border-l border-slate-200 pl-2">
+                  {PV_STATUS_OPTIONS.map((st) => {
+                    const current = createdPv.status || createdPv.snapshot?.status || 'Aguardando';
+                    const active = current === st;
+                    return (
+                      <button
+                        key={st}
+                        type="button"
+                        disabled={updatingPvStatus || active}
+                        onClick={() => void handleUpdatePvStatus(st)}
+                        className={`rounded-md px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                          active
+                            ? getPvStatusBadgeClass(st)
+                            : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                        }`}
+                      >
+                        {st}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -905,7 +965,7 @@ export const SimulationWorkspace: React.FC<SimulationWorkspaceProps> = ({
             <CommercialDocumentSheet
               docType="PV"
               code={createdPv.snapshot.code}
-              statusLabel={createdPv.snapshot.status}
+              statusLabel={createdPv.status || createdPv.snapshot.status || 'Aguardando'}
               issuedAt={createdPv.snapshot.issuedAt}
               ruleVersion={createdPv.snapshot.ruleVersion}
               baseDate={createdPv.snapshot.baseDate}
@@ -914,7 +974,10 @@ export const SimulationWorkspace: React.FC<SimulationWorkspaceProps> = ({
                 version: createdPv.snapshot.proposalVersion,
               }}
               buyerOrderRef={createdPv.snapshot.buyerOrderRef}
-              seller={createdPv.snapshot.seller}
+              seller={{
+                ...createdPv.snapshot.seller,
+                logoDataUrl: createdPv.snapshot.seller?.logoDataUrl || companyDefaults?.logoDataUrl || '',
+              }}
               buyer={createdPv.snapshot.buyer}
               conditions={{
                 deliveryDays: createdPv.snapshot.commercialConditions.deliveryDays,

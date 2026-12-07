@@ -14,6 +14,7 @@ export interface ProposalSnapshot {
     name: string;
     cnpj: string;
     uf: string;
+    logoDataUrl?: string;
   };
   buyer: {
     name: string;
@@ -101,6 +102,7 @@ export function toPublicProposalPayload(snapshot: ProposalSnapshot) {
       name: snapshot.seller.name,
       cnpj: snapshot.seller.cnpj,
       uf: snapshot.seller.uf,
+      logoDataUrl: snapshot.seller.logoDataUrl || '',
     },
     buyer: {
       name: snapshot.buyer.name,
@@ -163,6 +165,7 @@ export interface SalesOrderSnapshot {
     name: string;
     cnpj: string;
     uf: string;
+    logoDataUrl?: string;
   };
   buyer: {
     name: string;
@@ -260,13 +263,31 @@ export function toPublicSalesOrderPayload(snapshot: SalesOrderSnapshot) {
   };
 }
 
+function decodeDataUrlImage(dataUrl?: string): Buffer | null {
+  if (!dataUrl || typeof dataUrl !== 'string') return null;
+  const m = dataUrl.match(/^data:image\/(?:png|jpeg|jpg);base64,([A-Za-z0-9+/=]+)$/i);
+  if (!m) return null;
+  try {
+    return Buffer.from(m[1], 'base64');
+  } catch {
+    return null;
+  }
+}
+
+function getPvStatusPdfColor(status: string): string {
+  if (status === 'Aprovado') return '#047857';
+  if (status === 'Reprovado') return '#B91C1C';
+  if (status === 'Aguardando') return '#B45309';
+  return '#0F172A';
+}
+
 function renderCommercialDocumentPdf(params: {
   docType: 'PROPOSTA' | 'PV';
   title: string;
   code: string;
   subtitleLine: string;
-  metaRows: Array<{ label: string; value: string }>;
-  seller: { name: string; cnpj: string; uf: string };
+  metaRows: Array<{ label: string; value: string; color?: string }>;
+  seller: { name: string; cnpj: string; uf: string; logoDataUrl?: string };
   buyer: { name: string; cnpj: string; uf: string; municipio: string };
   statusInfoLine: string;
   items: ReturnType<typeof toPublicProposalPayload>['items'];
@@ -293,24 +314,35 @@ function renderCommercialDocumentPdf(params: {
     doc.rect(40, 32, pageWidth * 0.72, 3).fill('#0F172A');
     doc.rect(40 + pageWidth * 0.72, 32, pageWidth * 0.28, 3).fill('#0F766E');
 
-    // Header: Left document title + Right metadata summary card
+    // Header: Left document title (+ optional logo) + Right metadata summary card
     const headerTop = 44;
     const rightCardW = 175;
     const leftW = pageWidth - rightCardW - 14;
 
+    let textStartY = headerTop;
+    const logoBuf = decodeDataUrlImage(params.seller.logoDataUrl);
+    if (logoBuf) {
+      try {
+        doc.image(logoBuf, 40, headerTop, { fit: [130, 34] });
+        textStartY = headerTop + 40;
+      } catch {
+        // Ignore unsupported image buffer cleanly
+      }
+    }
+
     doc.font('Helvetica-Bold').fontSize(8).fillColor(accentColor).text(
       params.docType === 'PV' ? 'PEDIDO DE VENDA' : 'PROPOSTA COMERCIAL',
       40,
-      headerTop
+      textStartY
     );
-    doc.font('Helvetica-Bold').fontSize(15).fillColor('#0F172A').text(params.title, 40, headerTop + 12, {
+    doc.font('Helvetica-Bold').fontSize(15).fillColor('#0F172A').text(params.title, 40, textStartY + 12, {
       width: leftW,
     });
     const titleH = doc.heightOfString(params.title, { width: leftW });
     doc.font('Helvetica').fontSize(8.5).fillColor('#475569').text(
       params.subtitleLine,
       40,
-      headerTop + 14 + titleH,
+      textStartY + 14 + titleH,
       { width: leftW }
     );
     const subtitleH = doc.heightOfString(params.subtitleLine, { width: leftW });
@@ -334,14 +366,14 @@ function renderCommercialDocumentPdf(params: {
     for (let mIdx = 0; mIdx < params.metaRows.length; mIdx++) {
       const mr = params.metaRows[mIdx];
       doc.font('Helvetica').fontSize(7.5).fillColor('#64748B').text(mr.label, rightX + 8, my, { width: 68 });
-      doc.font('Helvetica-Bold').fontSize(7.5).fillColor('#0F172A').text(mr.value, rightX + 76, my, {
+      doc.font('Helvetica-Bold').fontSize(7.5).fillColor(mr.color || '#0F172A').text(mr.value, rightX + 76, my, {
         width: rightCardW - 84,
         align: 'right',
       });
       my += metaRowHeights[mIdx];
     }
 
-    let y = Math.max(headerTop + 18 + titleH + subtitleH, headerTop + metaCardH) + 12;
+    let y = Math.max(textStartY + 18 + titleH + subtitleH, headerTop + metaCardH) + 12;
 
     // Two-column party panels
     const colGap = 12;
@@ -641,10 +673,10 @@ export async function generateSalesOrderPdfBuffer(snapshot: SalesOrderSnapshot):
     conditionsLines.push(`Observações do pedido: ${snapshot.commercialConditions.notes}`);
   }
 
-  const metaRows = [
+  const metaRows: Array<{ label: string; value: string; color?: string }> = [
     { label: 'Emissão PV', value: snapshot.issuedAt.slice(0, 10) },
     { label: 'Proposta orig.', value: `${snapshot.proposalCode} v${snapshot.proposalVersion}` },
-    { label: 'Situação', value: snapshot.status },
+    { label: 'Situação', value: snapshot.status || 'Aguardando', color: getPvStatusPdfColor(snapshot.status || 'Aguardando') },
   ];
   if (snapshot.buyerOrderRef) {
     metaRows.push({ label: 'OC Cliente', value: snapshot.buyerOrderRef });

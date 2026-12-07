@@ -925,11 +925,85 @@ function isPdfMetadataNoiseLine(text: string): boolean {
 
 function sanitizeExtractedPartyName(raw: string): string {
   return raw
-    .replace(/\s+(?:CNPJ|CPF|I\.?E\.?|Inscri[cç][aã]o\s+Estadual|UF|Fone|Tel(?:efone)?|E-?mail|CEP|End(?:ere[cç]o)?)\s*:?.*$/i, '')
+    .replace(/\s+(?:CNPJ|CPF|I\.?E\.?|Inscri[cç][aã]o\s+Estadual|UF|Fone|Tel(?:efone)?|E-?mail|CEP|End(?:ere[cç]o)?|Emiss[ãa]o|Data|Validade)\s*:?.*$/i, '')
     .replace(/\s*\(\s*\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}.*$/i, '')
     .replace(/^[:\s\-–—]+|[:\s\-–—]+$/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function isNonBuyerPartyCandidate(raw: string): boolean {
+  const t = raw.trim();
+  if (!t || t.length < 3) return true;
+  if (!/[A-Za-zÀ-ÿ]{3,}/.test(t)) return true;
+  if (/^\s*(?:emiss[ãa]o|emitido|data|validade|vencimento|n[uú]mero|n[º°]|pedido|proposta|or[cç]amento|p[áa]gina|p[áa]g\.?|cnpj|cpf|ie|i\.?e\.?|inscri[cç][aã]o|endere[cç]o|end\.?|rua|av\.?|avenida|rodovia|estrada|bairro|cep|cidade|munic[ií]pio|destino|uf|fone|tel|telefone|cel|whatsapp|e-?mail|site|entrega|prazo|pagamento|condi[cç][õo]es?|regras?|status|situa[cç][ãa]o|vendedor|representante|fornecedor|emitente|item|c[oó]digo|descri[cç][aã]o|empresa|cliente|destinat[áa]rio|comprador|sacado|tomador|dados\s+do|prazo|vista|combinar|partir|seguir)\b/i.test(t)) {
+    return true;
+  }
+  // Reject standalone date strings or short strings dominated by dates/numbers (e.g. "02/12/26", "Emissão 02/12/26")
+  if (/\d{1,2}\/\d{1,2}\/\d{2,4}/.test(t)) {
+    const withoutDates = t.replace(/\d{1,2}\/\d{1,2}\/\d{2,4}/g, '').replace(/[^A-Za-zÀ-ÿ]+/g, ' ').trim();
+    if (withoutDates.length < 6 || /^(?:emiss[ãa]o|data|validade|vencimento|entrega|prazo)$/i.test(withoutDates)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function extractPdfHeaderPartyWithGemini(
+  headerText: string,
+  companyCnpj?: string
+): Promise<{
+  buyerName?: string;
+  buyerCnpj?: string;
+  buyerUf?: string;
+  buyerMunicipio?: string;
+  sellerCnpj?: string;
+} | null> {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY' || !headerText.trim()) return null;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 7000);
+  try {
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { timeout: 7000, headers: { 'User-Agent': 'aistudio-build' } },
+    });
+    const prompt = [
+      'Extraia APENAS os dados do DESTINATÁRIO / CLIENTE (comprador) e do emitente deste cabeçalho de proposta/pedido/nota fiscal brasileira.',
+      companyCnpj ? `O CNPJ da empresa emitente (vendedora) é ${companyCnpj} — NÃO retorne o emitente como comprador.` : '',
+      'Nunca retorne datas (ex: Emissão 02/12/26), números de proposta ou rótulos como buyerName. Se não encontrar, retorne string vazia.',
+      '',
+      headerText.slice(0, 4500),
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-3.1-flash-lite',
+      contents: [{ text: prompt }],
+      config: {
+        abortSignal: controller.signal,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            buyerName: { type: Type.STRING },
+            buyerCnpj: { type: Type.STRING },
+            buyerUf: { type: Type.STRING },
+            buyerMunicipio: { type: Type.STRING },
+            sellerCnpj: { type: Type.STRING },
+          },
+        },
+      },
+    });
+    const parsed = JSON.parse((response.text || '{}').trim());
+    return parsed || null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function parsePdfBuffer(
@@ -1000,9 +1074,26 @@ export async function parsePdfBuffer(
       }
     }
   }
-  const cnpjMatches = cnpjEntries.map((e) => e.formatted);
 
-  const headerScanLimit = Math.min(rows.length, 60);
+  const pickTokensInColumn = (
+    tokens: Array<{ x: number; str: string }>,
+    anchorX: number | undefined,
+    fallbackRow: string
+  ): string => {
+    if (anchorX === undefined || tokens.length === 0) return fallbackRow;
+    if (anchorX >= 200) {
+      const right = tokens.filter((t) => t.x >= anchorX - 45).map((t) => t.str).join(' ').trim();
+      return right || fallbackRow;
+    }
+    const hasRightColumn = tokens.some((t) => t.x >= 280);
+    if (hasRightColumn) {
+      const left = tokens.filter((t) => t.x < 280).map((t) => t.str).join(' ').trim();
+      if (left) return left;
+    }
+    return fallbackRow;
+  };
+
+  const headerScanLimit = Math.min(rows.length, 65);
   const buyerHeaderLabelsRe =
     /(?:DESTINAT[ÁA]RIO\s*\/\s*CLIENTE|DADOS\s+DO\s+(?:CLIENTE|DESTINAT[ÁA]RIO|COMPRADOR)|DESTINAT[ÁA]RIO|CLIENTE|COMPRADOR|SACADO|TOMADOR|PROPOSTA\s+PARA|OR[ÇC]AMENTO\s+PARA|RAZ[ÃA]O\s+SOCIAL\s+DO\s+CLIENTE|A\/C)\s*:?\s*(.*)/i;
 
@@ -1024,49 +1115,35 @@ export async function parsePdfBuffer(
     if ((/^[ÀA]:?$/.test(row) || aToken) && !startsWithNonPartyA) {
       if (aToken && !/^[ÀA]:?$/.test(row)) {
         const sameRowRight = rowTokens
-          .filter((t) => t.x > aToken.x + 2)
+          .filter((t) => t.x > aToken.x + 2 && (aToken.x >= 200 || t.x < 300))
           .map((t) => t.str)
           .join(' ')
           .trim();
         const cleanedSame = sanitizeExtractedPartyName(sameRowRight);
-        if (
-          cleanedSame &&
-          !/^(?:empresa|cliente|destinat[áa]rio|emitente|prazo|vista|combinar|partir|seguir)$/i.test(cleanedSame) &&
-          !/^(?:prazo|vista|combinar|partir|seguir)\b/i.test(cleanedSame) &&
-          /[A-Za-zÀ-ÿ]{3,}/.test(cleanedSame)
-        ) {
+        if (cleanedSame && !isNonBuyerPartyCandidate(cleanedSame)) {
           buyerName = cleanedSame;
           buyerRowIdx = i;
           break;
         }
       }
-      if (rows[i + 1]) {
-        const nextTokens = rowTokensList[i + 1] || [];
-        const candRaw =
-          aToken && aToken.x > 160 && nextTokens.length > 0
-            ? nextTokens
-                .filter((t) => t.x >= aToken.x - 30)
-                .map((t) => t.str)
-                .join(' ')
-            : rows[i + 1];
+      for (let ahead = 1; ahead <= 4 && i + ahead < rows.length; ahead++) {
+        const nextTokens = rowTokensList[i + ahead] || [];
+        const candRaw = pickTokensInColumn(nextTokens, aToken?.x, rows[i + ahead]);
         const cleanedNext = sanitizeExtractedPartyName(candRaw);
-        if (
-          cleanedNext &&
-          /[A-Za-zÀ-ÿ]{3,}/.test(cleanedNext) &&
-          !/^(?:CNPJ|CPF|Endere[cç]o|Data|Proposta|prazo|vista|combinar)/i.test(cleanedNext)
-        ) {
+        if (cleanedNext && !isNonBuyerPartyCandidate(cleanedNext)) {
           buyerName = cleanedNext;
-          buyerRowIdx = i + 1;
+          buyerRowIdx = i + ahead;
           break;
         }
       }
+      if (buyerName) break;
     }
 
     // Pattern 2: "À EMPRESA..." directly on the same line
     const directARe = row.match(/^[ÀA]\s+([A-ZÀ-Ÿ0-9][A-Za-zÀ-ÿ0-9\s.&,\-/]{3,90})$/);
     if (directARe && !/^a\s+(?:partir|vista|prazo|combinar|seguir)\b/i.test(row)) {
       const cleaned = sanitizeExtractedPartyName(directARe[1]);
-      if (cleaned && /[A-Za-zÀ-ÿ]{3,}/.test(cleaned)) {
+      if (cleaned && !isNonBuyerPartyCandidate(cleaned)) {
         buyerName = cleaned;
         buyerRowIdx = i;
         break;
@@ -1076,41 +1153,31 @@ export async function parsePdfBuffer(
     // Pattern 3: Explicit buyer labels (Cliente:, Destinatário:, Dados do Cliente, etc.)
     const labelMatch = row.match(buyerHeaderLabelsRe);
     if (labelMatch) {
-      // Avoid matching "FORNECEDOR / EMITENTE" lines
       if (/fornecedor|emitente/i.test(row) && !/destinat[áa]rio|cliente/i.test(row)) {
         continue;
       }
       const labelToken = rowTokens.find((t) =>
-        /(?:DESTINAT[ÁA]RIO|CLIENTE|COMPRADOR|SACADO|TOMADOR)/i.test(t.str)
+        /(?:DESTINAT[ÁA]RIO|CLIENTE|COMPRADOR|SACADO|TOMADOR|PARA)/i.test(t.str)
       );
       let candidate = sanitizeExtractedPartyName(labelMatch[1] || '');
-      // Strip nested sublabels like "Razão Social:" or "Nome:"
-      candidate = candidate.replace(/^(?:Nome\s*\/?\s*)?Raz[ãa]o\s+Social\s*:?\s*/i, '').replace(/^Nome\s*:?\s*/i, '').trim();
+      candidate = candidate
+        .replace(/^(?:Nome\s*\/?\s*)?Raz[ãa]o\s+Social\s*:?\s*/i, '')
+        .replace(/^Nome\s*:?\s*/i, '')
+        .trim();
 
-      if (candidate && /[A-Za-zÀ-ÿ]{3,}/.test(candidate) && !/^(?:não\s+informado|a\s+confirmar|cnpj|cpf|endereço)$/i.test(candidate)) {
+      if (candidate && !isNonBuyerPartyCandidate(candidate)) {
         buyerName = candidate;
         buyerRowIdx = i;
         break;
       }
 
-      // Label had no value on same row -> look ahead 1..3 rows (respecting 2-column x coordinate)
-      for (let ahead = 1; ahead <= 3 && i + ahead < rows.length; ahead++) {
+      for (let ahead = 1; ahead <= 4 && i + ahead < rows.length; ahead++) {
         const nextTokens = rowTokensList[i + ahead] || [];
-        const rawNext =
-          labelToken && labelToken.x > 160 && nextTokens.length > 0
-            ? nextTokens
-                .filter((t) => t.x >= labelToken.x - 30)
-                .map((t) => t.str)
-                .join(' ')
-            : rows[i + ahead];
+        const rawNext = pickTokensInColumn(nextTokens, labelToken?.x, rows[i + ahead]);
         const cleanedNext = sanitizeExtractedPartyName(
           rawNext.replace(/^(?:Nome\s*\/?\s*)?(?:Raz[ãa]o\s+Social|Nome|Fantasia)\s*:?\s*/i, '')
         );
-        if (
-          cleanedNext &&
-          /[A-Za-zÀ-ÿ]{3,}/.test(cleanedNext) &&
-          !/^(?:CNPJ|CPF|IE|Inscri[cç][aã]o|Endere[cç]o|CEP|Fone|Tel|E-?mail|Destino|UF|Proposta|Or[cç]amento)\b/i.test(cleanedNext)
-        ) {
+        if (cleanedNext && !isNonBuyerPartyCandidate(cleanedNext)) {
           buyerName = cleanedNext;
           buyerRowIdx = i + ahead;
           break;
@@ -1121,46 +1188,59 @@ export async function parsePdfBuffer(
   }
 
   // Resolve sellerCnpj vs buyerCnpj using companyCnpj & buyerRowIdx proximity
-  const sellerEntry =
-    (cleanCompanyCnpj ? cnpjEntries.find((e) => e.digits === cleanCompanyCnpj) : undefined) ||
-    cnpjEntries[0];
-  const sellerCnpj = sellerEntry?.formatted || '';
-
   const buyerCnpjFromNear =
     buyerRowIdx >= 0
       ? cnpjEntries.find(
           (e) =>
             e.digits !== cleanCompanyCnpj &&
-            e.digits !== sellerEntry?.digits &&
             e.rowIdx >= Math.max(0, buyerRowIdx - 1) &&
             e.rowIdx <= buyerRowIdx + 8
         )
       : undefined;
+
+  const sellerEntry =
+    (cleanCompanyCnpj ? cnpjEntries.find((e) => e.digits === cleanCompanyCnpj) : undefined) ||
+    cnpjEntries.find((e) => e.digits !== buyerCnpjFromNear?.digits);
+  let sellerCnpj = sellerEntry?.formatted || '';
+
   const buyerEntry =
     buyerCnpjFromNear ||
     cnpjEntries.find((e) => e.digits !== cleanCompanyCnpj && e.digits !== sellerEntry?.digits);
-  const buyerCnpj = buyerEntry?.formatted || '';
+  let buyerCnpj = buyerEntry?.formatted || '';
 
   // Pattern 4 Fallback: If buyerName is still empty, infer from the line immediately preceding/containing buyerCnpj
   if (!buyerName && buyerEntry) {
     const cRow = rows[buyerEntry.rowIdx] || '';
     const beforeCnpj = sanitizeExtractedPartyName(cRow.split(/\bCNPJ\b|\d{2}\.\d{3}\.\d{3}/i)[0] || '');
-    if (
-      beforeCnpj.length >= 4 &&
-      /[A-Za-zÀ-ÿ]{3,}/.test(beforeCnpj) &&
-      !/^(?:fornecedor|emitente|empresa|documento|proposta)/i.test(beforeCnpj)
-    ) {
+    if (beforeCnpj.length >= 4 && !isNonBuyerPartyCandidate(beforeCnpj)) {
       buyerName = beforeCnpj;
       buyerRowIdx = buyerEntry.rowIdx;
     } else if (buyerEntry.rowIdx > 0) {
-      const prevRow = sanitizeExtractedPartyName(rows[buyerEntry.rowIdx - 1]);
-      if (
-        prevRow.length >= 4 &&
-        /[A-Za-zÀ-ÿ]{3,}/.test(prevRow) &&
-        !/^(?:fornecedor|emitente|cliente|destinat[áa]rio|dados|cnpj|cpf|cep|end|fone|tel|e-?mail|proposta)/i.test(prevRow)
-      ) {
-        buyerName = prevRow;
-        buyerRowIdx = buyerEntry.rowIdx - 1;
+      for (let back = 1; back <= 2 && buyerEntry.rowIdx - back >= 0; back++) {
+        const prevRow = sanitizeExtractedPartyName(rows[buyerEntry.rowIdx - back]);
+        if (prevRow.length >= 4 && !isNonBuyerPartyCandidate(prevRow)) {
+          buyerName = prevRow;
+          buyerRowIdx = buyerEntry.rowIdx - back;
+          break;
+        }
+      }
+    }
+  }
+
+  // Pattern 5 Fallback: Check lines directly above a City - UF row in header (e.g. "Curitiba - PR" or "Curitiba/PR")
+  const cityUfRowIdx = rows
+    .slice(0, headerScanLimit)
+    .findIndex((r, idx) => idx > 1 && new RegExp(`[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ .]{1,38}\\s*[-–/]\\s*(${BR_UFS})\\b`).test(r));
+  if (!buyerName && cityUfRowIdx >= 2) {
+    const cityToken = rowTokensList[cityUfRowIdx]?.[0];
+    for (let back = 1; back <= 4 && cityUfRowIdx - back >= 1; back++) {
+      const rIdx = cityUfRowIdx - back;
+      const candRaw = pickTokensInColumn(rowTokensList[rIdx] || [], cityToken?.x, rows[rIdx]);
+      const cleaned = sanitizeExtractedPartyName(candRaw);
+      if (cleaned && !isNonBuyerPartyCandidate(cleaned)) {
+        buyerName = cleaned;
+        buyerRowIdx = rIdx;
+        break;
       }
     }
   }
@@ -1179,7 +1259,7 @@ export async function parsePdfBuffer(
   const cityUfMatch = extractedText.match(
     new RegExp(`([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ .]{1,38})\\s*[-–/]\\s*(${BR_UFS})\\b`)
   );
-  const detectedBuyerUf = (
+  let detectedBuyerUf = (
     destinoUfMatch?.[1] ||
     buyerCityUfMatch?.[2] ||
     buyerUfLabelMatch?.[1] ||
@@ -1187,13 +1267,42 @@ export async function parsePdfBuffer(
     ufLabelMatch?.[1] ||
     ''
   ).toUpperCase();
-  const rawCityCandidate = (buyerCityUfMatch?.[1] || '').replace(/^(?:CEP[:\s\d.-]+|Cidade[:\s]+|Munic[ií]pio[:\s]+|Endere[cç]o[:\s]+|.*,\s*)/i, '').trim();
-  const detectedBuyerMunicipio =
+  const rawCityCandidate = (buyerCityUfMatch?.[1] || cityUfMatch?.[1] || '')
+    .replace(/^(?:CEP[:\s\d.-]+|Cidade[:\s]+|Munic[ií]pio[:\s]+|Endere[cç]o[:\s]+|.*,\s*)/i, '')
+    .trim();
+  let detectedBuyerMunicipio =
     rawCityCandidate.length >= 2 &&
     rawCityCandidate.length <= 40 &&
-    !/^(?:cnpj|cpf|destino|uf|fone|tel|cep|cliente|fornecedor)/i.test(rawCityCandidate)
+    !/^(?:cnpj|cpf|destino|uf|fone|tel|cep|cliente|fornecedor|emiss[ãa]o|data)/i.test(rawCityCandidate)
       ? rawCityCandidate
       : '';
+
+  // Optional fast AI header-party fallback ONLY when buyerName or buyerCnpj is still missing (never alters deterministic items)
+  if (!buyerName || !buyerCnpj) {
+    const headerSlice = rows.slice(0, headerScanLimit).join('\n');
+    const aiParty = await extractPdfHeaderPartyWithGemini(headerSlice, companyCnpj);
+    if (aiParty) {
+      const cleanedAiName = sanitizeExtractedPartyName(aiParty.buyerName || '');
+      if (!buyerName && cleanedAiName && !isNonBuyerPartyCandidate(cleanedAiName)) {
+        buyerName = cleanedAiName;
+      }
+      if (!buyerCnpj && aiParty.buyerCnpj) {
+        const aiDigits = aiParty.buyerCnpj.replace(/\D/g, '');
+        if (aiDigits.length === 14 && aiDigits !== cleanCompanyCnpj) {
+          buyerCnpj = aiParty.buyerCnpj.trim();
+        }
+      }
+      if (!detectedBuyerUf && aiParty.buyerUf && new RegExp(`^(${BR_UFS})$`, 'i').test(aiParty.buyerUf.trim())) {
+        detectedBuyerUf = aiParty.buyerUf.trim().toUpperCase();
+      }
+      if (!detectedBuyerMunicipio && aiParty.buyerMunicipio && !isNonBuyerPartyCandidate(aiParty.buyerMunicipio)) {
+        detectedBuyerMunicipio = aiParty.buyerMunicipio.trim();
+      }
+      if (!sellerCnpj && aiParty.sellerCnpj) {
+        sellerCnpj = aiParty.sellerCnpj.trim();
+      }
+    }
+  }
 
   // Extract document-wide summary taxes (strictly ignoring ICMS diferido / ST / desonerado / retido)
   let summaryIcmsBase: number | null = null;

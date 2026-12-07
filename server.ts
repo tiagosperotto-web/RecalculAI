@@ -215,6 +215,7 @@ app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
           commercialNotes: company.commercial_notes,
           show2026Comparison: Boolean(company.show_2026_comparison),
           retentionDays: company.retention_days,
+          logoDataUrl: company.logo_data_url || '',
         }
       : null,
     termsAccepted: Boolean(acceptance),
@@ -263,7 +264,24 @@ app.patch('/api/company/settings', requireAuth, requireRole('company_admin'), (r
     commercialNotes,
     show2026Comparison,
     retentionDays,
+    logoDataUrl,
   } = req.body || {};
+
+  let sanitizedLogo: string | null = null;
+  if (typeof logoDataUrl === 'string') {
+    const trimmedLogo = logoDataUrl.trim();
+    if (trimmedLogo === '') {
+      sanitizedLogo = '';
+    } else if (
+      /^data:image\/(?:png|jpeg|jpg);base64,[A-Za-z0-9+/=]+$/i.test(trimmedLogo) &&
+      trimmedLogo.length <= 500_000
+    ) {
+      sanitizedLogo = trimmedLogo;
+    } else {
+      res.status(400).json({ error: 'Logotipo inválido. Envie uma imagem PNG ou JPG de até 350 KB.' });
+      return;
+    }
+  }
 
   db.prepare(
     `UPDATE companies SET
@@ -276,7 +294,8 @@ app.patch('/api/company/settings', requireAuth, requireRole('company_admin'), (r
       payment_terms = COALESCE(?, payment_terms),
       commercial_notes = COALESCE(?, commercial_notes),
       show_2026_comparison = COALESCE(?, show_2026_comparison),
-      retention_days = COALESCE(?, retention_days)
+      retention_days = COALESCE(?, retention_days),
+      logo_data_url = COALESCE(?, logo_data_url)
      WHERE id = ?`
   ).run(
     name ?? null,
@@ -289,6 +308,7 @@ app.patch('/api/company/settings', requireAuth, requireRole('company_admin'), (r
     commercialNotes ?? null,
     typeof show2026Comparison === 'boolean' ? (show2026Comparison ? 1 : 0) : null,
     typeof retentionDays === 'number' ? retentionDays : null,
+    sanitizedLogo,
     user.companyId
   );
 
@@ -1079,7 +1099,7 @@ app.get('/api/proposals', requireAuth, (req: AuthedRequest, res) => {
 
   const rows = db
     .prepare(
-      `SELECT p.*, o.id as linked_order_id, o.code as linked_order_code, o.public_token as linked_order_public_token
+      `SELECT p.*, o.id as linked_order_id, o.code as linked_order_code, o.status as linked_order_status, o.public_token as linked_order_public_token
        FROM proposals p
        LEFT JOIN sales_orders o ON o.proposal_id = p.id
        WHERE p.company_id = ?
@@ -1111,6 +1131,7 @@ app.get('/api/proposals', requireAuth, (req: AuthedRequest, res) => {
       affectedByNewerRule: Boolean(p.affected_by_newer_rule),
       linkedOrderId: p.linked_order_id || null,
       linkedOrderCode: p.linked_order_code || null,
+      linkedOrderStatus: p.linked_order_status || null,
       linkedOrderPublicToken: p.linked_order_public_token || null,
     };
   });
@@ -1218,6 +1239,7 @@ app.post('/api/proposals', requireAuth, (req: AuthedRequest, res) => {
       name: company.name,
       cnpj: company.cnpj,
       uf: company.uf,
+      logoDataUrl: company.logo_data_url || '',
     },
     buyer: {
       name: input.buyerName || 'Cliente não informado',
@@ -1291,6 +1313,10 @@ app.get('/api/proposals/:id', requireAuth, (req: AuthedRequest, res) => {
     return;
   }
   const snapshot = JSON.parse(row.snapshot_json) as ProposalSnapshot;
+  const company = db.prepare('SELECT logo_data_url FROM companies WHERE id = ?').get(row.company_id) as any;
+  if (!snapshot.seller.logoDataUrl && company?.logo_data_url) {
+    snapshot.seller.logoDataUrl = company.logo_data_url;
+  }
   res.json({
     id: row.id,
     status: row.status,
@@ -1405,10 +1431,21 @@ app.post('/api/proposals/:id/recalculate-new-rule', requireAuth, (req: AuthedReq
   });
 });
 
+function getCompanyLogo(companyId: string): string {
+  const row = db.prepare('SELECT logo_data_url FROM companies WHERE id = ?').get(companyId) as any;
+  return row?.logo_data_url || '';
+}
+
 function resolveOrderSnapshot(orderRow: any): SalesOrderSnapshot | null {
+  const currentLogo = getCompanyLogo(orderRow.company_id);
   if (orderRow.snapshot_json) {
     try {
-      return JSON.parse(orderRow.snapshot_json) as SalesOrderSnapshot;
+      const parsed = JSON.parse(orderRow.snapshot_json) as SalesOrderSnapshot;
+      if (orderRow.status) parsed.status = orderRow.status;
+      if (!parsed.seller.logoDataUrl && currentLogo) {
+        parsed.seller.logoDataUrl = currentLogo;
+      }
+      return parsed;
     } catch {
       // fall through
     }
@@ -1418,10 +1455,13 @@ function resolveOrderSnapshot(orderRow: any): SalesOrderSnapshot | null {
     .get(orderRow.proposal_id, orderRow.company_id) as any;
   if (!propRow?.snapshot_json) return null;
   const propSnap = JSON.parse(propRow.snapshot_json) as ProposalSnapshot;
+  if (!propSnap.seller.logoDataUrl && currentLogo) {
+    propSnap.seller.logoDataUrl = currentLogo;
+  }
   return buildSalesOrderSnapshot({
     orderId: orderRow.id,
     code: orderRow.code,
-    status: orderRow.status || 'Confirmado',
+    status: orderRow.status || 'Aguardando',
     issuedAt: orderRow.created_at,
     buyerOrderRef: orderRow.buyer_order_ref || '',
     deliveryDays: orderRow.delivery_days || propSnap.commercialConditions.deliveryDays,
@@ -1454,6 +1494,7 @@ app.post('/api/proposals/:id/create-order', requireAuth, (req: AuthedRequest, re
     res.status(200).json({
       id: existing.id,
       code: existing.code,
+      status: existing.status,
       proposalId: row.id,
       proposalCode: row.code,
       publicToken: existing.public_token,
@@ -1464,6 +1505,9 @@ app.post('/api/proposals/:id/create-order', requireAuth, (req: AuthedRequest, re
   }
 
   const propSnap = JSON.parse(row.snapshot_json) as ProposalSnapshot;
+  if (!propSnap.seller.logoDataUrl) {
+    propSnap.seller.logoDataUrl = getCompanyLogo(user.companyId);
+  }
   const orderId = `ord-${crypto.randomUUID().slice(0, 12)}`;
   const orderCode = `PV-${new Date().getFullYear()}-${String(Math.floor(1000 + Math.random() * 9000))}`;
   const now = new Date().toISOString();
@@ -1481,10 +1525,11 @@ app.post('/api/proposals/:id/create-order', requireAuth, (req: AuthedRequest, re
       ? body.notes.trim().slice(0, 1000)
       : propSnap.commercialConditions.commercialNotes || '';
 
+  const initialPvStatus = 'Aguardando';
   const orderSnapshot = buildSalesOrderSnapshot({
     orderId,
     code: orderCode,
-    status: 'Confirmado',
+    status: initialPvStatus,
     issuedAt: now,
     buyerOrderRef,
     deliveryDays,
@@ -1504,7 +1549,7 @@ app.post('/api/proposals/:id/create-order', requireAuth, (req: AuthedRequest, re
     orderCode,
     row.buyer_name,
     orderSnapshot.total2027,
-    'Confirmado',
+    initialPvStatus,
     buyerOrderRef,
     deliveryDays,
     paymentTerms,
@@ -1521,7 +1566,7 @@ app.post('/api/proposals/:id/create-order', requireAuth, (req: AuthedRequest, re
     entityId: orderId,
     fieldName: 'created_from_proposal',
     oldValue: null,
-    newValue: { code: orderCode, proposalCode: row.code, proposalVersion: row.version },
+    newValue: { code: orderCode, status: initialPvStatus, proposalCode: row.code, proposalVersion: row.version },
     userId: user.id,
     userName: user.name,
   });
@@ -1529,6 +1574,7 @@ app.post('/api/proposals/:id/create-order', requireAuth, (req: AuthedRequest, re
   res.status(201).json({
     id: orderId,
     code: orderCode,
+    status: initialPvStatus,
     proposalId: row.id,
     proposalCode: row.code,
     publicToken,
@@ -1574,6 +1620,55 @@ app.get('/api/orders/:id', requireAuth, (req: AuthedRequest, res) => {
   });
 });
 
+app.patch('/api/orders/:id/status', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.auth!;
+  const nextStatus = String(req.body?.status || '').trim();
+  const allowedStatuses = ['Aguardando', 'Aprovado', 'Reprovado'];
+  if (!allowedStatuses.includes(nextStatus)) {
+    res.status(400).json({ error: 'Status de PV inválido. Use Aguardando, Aprovado ou Reprovado.' });
+    return;
+  }
+
+  const row = db
+    .prepare('SELECT * FROM sales_orders WHERE id = ? AND company_id = ?')
+    .get(req.params.id, user.companyId) as any;
+  if (!row) {
+    res.status(404).json({ error: 'Pedido de venda (PV) não encontrado.' });
+    return;
+  }
+
+  const snap = resolveOrderSnapshot(row);
+  if (snap) {
+    snap.status = nextStatus;
+  }
+
+  db.prepare('UPDATE sales_orders SET status = ?, snapshot_json = ? WHERE id = ? AND company_id = ?').run(
+    nextStatus,
+    snap ? JSON.stringify(snap) : row.snapshot_json,
+    row.id,
+    user.companyId
+  );
+
+  recordAudit({
+    companyId: user.companyId,
+    entityType: 'sales_order',
+    entityId: row.id,
+    fieldName: 'status',
+    oldValue: row.status,
+    newValue: nextStatus,
+    userId: user.id,
+    userName: user.name,
+  });
+
+  res.json({
+    id: row.id,
+    code: row.code,
+    status: nextStatus,
+    publicToken: row.public_token,
+    snapshot: snap,
+  });
+});
+
 app.get('/api/orders/:id/pdf', requireAuth, async (req: AuthedRequest, res) => {
   const row = db
     .prepare('SELECT * FROM sales_orders WHERE id = ? AND company_id = ?')
@@ -1602,6 +1697,10 @@ app.get('/api/proposals/:id/pdf', requireAuth, async (req: AuthedRequest, res) =
     return;
   }
   const snap = JSON.parse(row.snapshot_json) as ProposalSnapshot;
+  if (!snap.seller.logoDataUrl) {
+    const logo = getCompanyLogo(row.company_id);
+    if (logo) snap.seller.logoDataUrl = logo;
+  }
   const pdfBuf = await generateProposalPdfBuffer(snap);
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `attachment; filename="${row.code}-v${row.version}.pdf"`);
@@ -1631,6 +1730,10 @@ app.get('/api/public/proposals/:token', (req, res) => {
     return;
   }
   const snap = JSON.parse(row.snapshot_json) as ProposalSnapshot;
+  if (!snap.seller.logoDataUrl) {
+    const logo = getCompanyLogo(row.company_id);
+    if (logo) snap.seller.logoDataUrl = logo;
+  }
   res.json({
     status: row.status,
     proposal: toPublicProposalPayload(snap),

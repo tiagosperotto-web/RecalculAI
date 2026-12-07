@@ -107,7 +107,7 @@ export const PublicSalesOrderView: React.FC<{ token: string }> = ({ token }) => 
       <CommercialDocumentSheet
         docType="PV"
         code={o.code}
-        statusLabel={data.status || o.status}
+        statusLabel={data.status || o.status || 'Aguardando'}
         issuedAt={o.issuedAt}
         ruleVersion={o.ruleVersion}
         baseDate={o.baseDate}

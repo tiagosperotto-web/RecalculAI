@@ -13,7 +13,12 @@ import {
 import React, { useEffect, useState } from 'react';
 import { formatBRL } from '../../shared/taxEngine';
 import { apiFetch, downloadAuthorizedFile } from '../api';
-import { CommercialDocumentSheet } from './CommercialDocumentSheet';
+import {
+  CommercialDocumentSheet,
+  getPvStatusBadgeClass,
+  PV_STATUS_OPTIONS,
+  PvStatus,
+} from './CommercialDocumentSheet';
 import { NoticeBanner } from './NoticeBanner';
 
 interface ProposalsViewProps {
@@ -26,7 +31,9 @@ export const ProposalsView: React.FC<ProposalsViewProps> = ({ onOpenSimulation }
   const [activeDocTab, setActiveDocTab] = useState<'propostas' | 'pvs'>('propostas');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'Vigente' | 'Aprovada' | 'Vencida'>('all');
+  const [pvStatusFilter, setPvStatusFilter] = useState<'all' | PvStatus>('all');
   const [loading, setLoading] = useState(true);
+  const [updatingPvId, setUpdatingPvId] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [diffModal, setDiffModal] = useState<any | null>(null);
@@ -112,7 +119,7 @@ export const ProposalsView: React.FC<ProposalsViewProps> = ({ onOpenSimulation }
           type: 'PV',
           id: resp.id,
           code: resp.code,
-          status: resp.snapshot.status || 'Confirmado',
+          status: resp.status || resp.snapshot.status || 'Aguardando',
           publicToken: resp.publicToken,
           snapshot: resp.snapshot,
         });
@@ -121,6 +128,39 @@ export const ProposalsView: React.FC<ProposalsViewProps> = ({ onOpenSimulation }
       setError(err.message);
     } finally {
       setCreatingPv(false);
+    }
+  };
+
+  const handleUpdateOrderStatus = async (orderId: string, nextStatus: PvStatus) => {
+    setError(null);
+    setUpdatingPvId(orderId);
+    try {
+      const resp = await apiFetch(`/api/orders/${orderId}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      setOrders((prev) =>
+        prev.map((ord) => (ord.id === orderId ? { ...ord, status: resp.status } : ord))
+      );
+      setProposals((prev) =>
+        prev.map((prop) =>
+          prop.linkedOrderId === orderId ? { ...prop, linkedOrderStatus: resp.status } : prop
+        )
+      );
+      setDocModal((prev) =>
+        prev && prev.type === 'PV' && prev.id === orderId
+          ? {
+              ...prev,
+              status: resp.status,
+              snapshot: resp.snapshot || { ...prev.snapshot, status: resp.status },
+            }
+          : prev
+      );
+      setMessage(`Status do PV atualizado para ${resp.status}.`);
+    } catch (err: any) {
+      setError(err.message || 'Erro ao atualizar status do PV.');
+    } finally {
+      setUpdatingPvId(null);
     }
   };
 
@@ -192,12 +232,14 @@ export const ProposalsView: React.FC<ProposalsViewProps> = ({ onOpenSimulation }
 
   const filteredOrders = orders.filter((o) => {
     const q = search.toLowerCase();
-    return (
+    const matchText =
       o.code.toLowerCase().includes(q) ||
       o.buyer_name.toLowerCase().includes(q) ||
       (o.proposal_code || '').toLowerCase().includes(q) ||
-      (o.buyer_order_ref || '').toLowerCase().includes(q)
-    );
+      (o.buyer_order_ref || '').toLowerCase().includes(q);
+    const currentStatus = o.status || 'Aguardando';
+    const matchStatus = pvStatusFilter === 'all' || currentStatus === pvStatusFilter;
+    return matchText && matchStatus;
   });
 
   return (
@@ -247,7 +289,7 @@ export const ProposalsView: React.FC<ProposalsViewProps> = ({ onOpenSimulation }
             className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
           />
 
-          {activeDocTab === 'propostas' && (
+          {activeDocTab === 'propostas' ? (
             <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
               {(['all', 'Vigente', 'Aprovada', 'Vencida'] as const).map((st) => (
                 <button
@@ -261,6 +303,23 @@ export const ProposalsView: React.FC<ProposalsViewProps> = ({ onOpenSimulation }
                   }`}
                 >
                   {st === 'all' ? 'Todas' : st}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+              {(['all', ...PV_STATUS_OPTIONS] as const).map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setPvStatusFilter(st)}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
+                    pvStatusFilter === st
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {st === 'all' ? 'Todos' : st}
                 </button>
               ))}
             </div>
@@ -324,16 +383,21 @@ export const ProposalsView: React.FC<ProposalsViewProps> = ({ onOpenSimulation }
                       {p.buyerName} {p.buyerUf ? `(${p.buyerUf})` : ''}
                     </h3>
                     {p.linkedOrderCode && (
-                      <div className="flex items-center gap-2 text-xs text-teal-800">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-700">
                         <span>
                           PV gerado:{' '}
-                          <span className="font-mono font-semibold">{p.linkedOrderCode}</span>
+                          <span className="font-mono font-semibold text-teal-800">{p.linkedOrderCode}</span>
+                        </span>
+                        <span
+                          className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-semibold ${getPvStatusBadgeClass(p.linkedOrderStatus)}`}
+                        >
+                          {p.linkedOrderStatus || 'Aguardando'}
                         </span>
                         {p.linkedOrderId && (
                           <button
                             type="button"
                             onClick={() => void openOrderDocument(p.linkedOrderId)}
-                            className="font-semibold underline hover:text-teal-950"
+                            className="font-semibold text-teal-800 underline hover:text-teal-950"
                           >
                             Abrir documento PV
                           </button>
@@ -494,7 +558,11 @@ export const ProposalsView: React.FC<ProposalsViewProps> = ({ onOpenSimulation }
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
                     <span className="font-mono font-semibold text-teal-800">{o.code}</span>
                     <span aria-hidden="true">·</span>
-                    <span className="font-semibold text-teal-800">{o.status}</span>
+                    <span
+                      className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-semibold ${getPvStatusBadgeClass(o.status)}`}
+                    >
+                      {o.status || 'Aguardando'}
+                    </span>
                     <span aria-hidden="true">·</span>
                     <span>
                       Originado de{' '}
@@ -556,6 +624,28 @@ export const ProposalsView: React.FC<ProposalsViewProps> = ({ onOpenSimulation }
                     <FileText className="h-3.5 w-3.5" />
                     Ver proposta de origem
                   </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="mr-1 text-[11px] font-medium text-slate-500">Status do PV:</span>
+                  {PV_STATUS_OPTIONS.map((st) => {
+                    const active = (o.status || 'Aguardando') === st;
+                    return (
+                      <button
+                        key={st}
+                        type="button"
+                        disabled={updatingPvId === o.id || active}
+                        onClick={() => void handleUpdateOrderStatus(o.id, st)}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                          active
+                            ? getPvStatusBadgeClass(st)
+                            : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                        }`}
+                      >
+                        {st}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </div>
@@ -668,12 +758,36 @@ export const ProposalsView: React.FC<ProposalsViewProps> = ({ onOpenSimulation }
         <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/60 p-4 sm:p-6">
           <div className="mx-auto max-w-4xl space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3">
-              <div className="text-xs text-slate-600">
-                {docModal.type === 'PV' ? 'Pedido de Venda' : 'Proposta Comercial'}:{' '}
-                <strong className="font-mono text-slate-950">
-                  {docModal.code}
-                  {docModal.version ? ` v${docModal.version}` : ''}
-                </strong>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                <span>
+                  {docModal.type === 'PV' ? 'Pedido de Venda' : 'Proposta Comercial'}:{' '}
+                  <strong className="font-mono text-slate-950">
+                    {docModal.code}
+                    {docModal.version ? ` v${docModal.version}` : ''}
+                  </strong>
+                </span>
+                {docModal.type === 'PV' && (
+                  <div className="flex flex-wrap items-center gap-1 border-l border-slate-200 pl-2">
+                    {PV_STATUS_OPTIONS.map((st) => {
+                      const active = (docModal.status || 'Aguardando') === st;
+                      return (
+                        <button
+                          key={st}
+                          type="button"
+                          disabled={updatingPvId === docModal.id || active}
+                          onClick={() => void handleUpdateOrderStatus(docModal.id, st)}
+                          className={`rounded-md px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                            active
+                              ? getPvStatusBadgeClass(st)
+                              : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                          }`}
+                        >
+                          {st}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
